@@ -45,7 +45,7 @@ import java.util.concurrent.*;
  * rounded composer at the bottom, with the chat list in a slide-in drawer.
  */
 public final class MainActivity extends Activity {
-    private static final int PICK = 41, EXPORT = 42;
+    private static final int PICK = 41, EXPORT = 42, IMPORT = 43;
     private static final int INK=0xff202622, TEAL=0xff245944, MUTED=0xff6f7b76, USER=0xffedf5f0;
     private static final int COMPOSER=0xffebebed, SEND=0xff303033, LINE=0xffd4ddd7, WHITE=0xffffffff;
 
@@ -191,7 +191,7 @@ public final class MainActivity extends Activity {
         top.setBackgroundColor(WHITE);
         main.addView(top);
 
-        brand = label("GapGPT", 15, true);
+        brand = label("EAD", 15, true);
         brand.setTextColor(TEAL);
         brand.setGravity(Gravity.CENTER);
         brand.setBackground(outlined(USER, 14, 0xffd9e9df));
@@ -263,6 +263,11 @@ public final class MainActivity extends Activity {
         sendButton = icon(R.drawable.ic_send, "ارسال پیام", v -> { if (call != null) stop(); else send(); });
         sendButton.setBackground(fill(SEND, 18));
         composer.addView(sendButton);
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            public void afterTextChanged(Editable editable) { archive.saveDraft(chat, editable.toString()); controls(); }
+        });
 
         buildDrawer();
         setContentView(root);
@@ -324,6 +329,10 @@ public final class MainActivity extends Activity {
         ScrollView chatScroll = new ScrollView(this);
         chatScroll.addView(chatList, new ViewGroup.LayoutParams(-1, -2));
         drawer.addView(chatScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        Button importButton = button("انتقال آرشیو دسکتاپ", false, v -> importArchive());
+        importButton.setBackground(outlined(WHITE, 9, LINE));
+        drawer.addView(importButton);
 
         TextView hint = label("برای تغییر نام، سنجاق، آرشیو یا حذف، روی گفت‌وگو لمس طولانی کنید.", 11.5f, false);
         hint.setTextColor(MUTED);
@@ -637,6 +646,35 @@ public final class MainActivity extends Activity {
 
     // ----------------------------------------------------------- attachments
 
+    private void importArchive() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try { startActivityForResult(intent, IMPORT); }
+        catch (android.content.ActivityNotFoundException e) { setStatus("فایل‌گزین روی دستگاه موجود نیست."); }
+    }
+
+    private Bitmap decodeThumbnail(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / sample > 160) sample *= 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                return BitmapFactory.decodeStream(in, null, options);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void pickFile() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType("*/*");
@@ -656,6 +694,34 @@ public final class MainActivity extends Activity {
                 uris.add(data.getData());
             }
             for (Uri uri : uris) addAttachment(uri);
+        } else if (request == IMPORT && result == RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
+            setStatus("در حال انتقال آرشیو دسکتاپ…");
+            io.submit(() -> {
+                int count = 0;
+                try {
+                    File temp = new File(getCacheDir(), "desktop-archive.sqlite3");
+                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(temp)) {
+                        if (in == null) throw new IOException("archive");
+                        byte[] chunk = new byte[32768];
+                        int n;
+                        while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
+                    }
+                    android.database.sqlite.SQLiteDatabase source = android.database.sqlite.SQLiteDatabase
+                        .openDatabase(temp.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                    count = archive.importDesktop(source);
+                    source.close();
+                } catch (Exception e) {
+                    runOnUiThread(() -> { if (!isDestroyed()) setStatus("انتقال آرشیو ممکن نشد."); });
+                    return;
+                }
+                final int total = count;
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    refreshChatList();
+                    setStatus(total > 0 ? total + " نوبت از آرشیو دسکتاپ منتقل شد." : "در آرشیو دسکتاپ نوبتی پیدا نشد.");
+                });
+            });
         } else if (request == EXPORT && !exportFile.isEmpty()) {
             final String name = exportFile;
             exportFile = "";
@@ -707,8 +773,18 @@ public final class MainActivity extends Activity {
             card.setBackground(fill(WHITE, 10));
             card.setPadding(dp(8), dp(6), dp(8), dp(6));
             ImageView picture = new ImageView(this);
-            picture.setImageResource(Documents.isImage(item.mime, item.name) ? R.drawable.ic_image : R.drawable.ic_doc);
-            card.addView(picture, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            if (Documents.isImage(item.mime, item.name)) {
+                Bitmap thumb = decodeThumbnail(item.uri);
+                if (thumb != null) {
+                    picture.setImageBitmap(thumb);
+                    picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                } else {
+                    picture.setImageResource(R.drawable.ic_image);
+                }
+            } else {
+                picture.setImageResource(R.drawable.ic_doc);
+            }
+            card.addView(picture, new LinearLayout.LayoutParams(dp(34), dp(34)));
             TextView name = label(item.name, 11.5f, false);
             name.setMaxLines(1);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -957,13 +1033,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addFormula(LinearLayout card, String formula) {
-        TextView math = label(formula.trim(), 12, false);
-        math.setTypeface(Typeface.MONOSPACE);
-        math.setBackground(fill(0xfffbf7f0, 8));
-        math.setPadding(dp(10), dp(8), dp(10), dp(8));
-        math.setGravity(Gravity.CENTER);
-        math.setTextDirection(View.TEXT_DIRECTION_LTR);
-        card.addView(math);
+        card.addView(MathView.create(this, formula.trim()));
     }
 
     private void addPlain(LinearLayout card, String raw) {
@@ -1049,6 +1119,9 @@ public final class MainActivity extends Activity {
         }
         attachButton.setEnabled(!busy && GapApi.usesAttachments(model));
         attachButton.setAlpha(attachButton.isEnabled() ? 1f : .4f);
+        boolean hasContent = !input.getText().toString().trim().isEmpty() || !attachments.isEmpty();
+        sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
+        sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
     }
