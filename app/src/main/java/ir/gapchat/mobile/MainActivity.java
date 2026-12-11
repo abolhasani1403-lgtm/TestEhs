@@ -60,11 +60,12 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private View drawerOverlay;
     private LinearLayout main, drawer, transcript, attachStrip, chatList, composer;
-    private TextView brand, modelLabel, status;
+    private TextView brand, modelLabel, status, planLabel, planUsage;
     private EditText input;
     private ImageButton sendButton, attachButton;
     private ScrollView scroll;
     private Models models;
+    private Plans plans;
     private KeyVault vault;
     private Archive archive;
     private String model = "", key = "";
@@ -92,6 +93,7 @@ public final class MainActivity extends Activity {
         regular = loadFont("Vazirmatn-Regular.ttf", Typeface.create("sans-serif", Typeface.NORMAL));
         bold = loadFont("Vazirmatn-Bold.ttf", Typeface.create("sans-serif", Typeface.BOLD));
         models = new Models(this);
+        plans = new Plans(this);
         vault = new KeyVault(this);
         archive = new Archive(this);
         Documents.init(this);
@@ -342,6 +344,17 @@ public final class MainActivity extends Activity {
         drawerHead.setOnClickListener(v -> closeDrawer());
         drawer.addView(drawerHead);
 
+        LinearLayout planRow = row();
+        planRow.setBackground(fill(0xffeaf2ee, 9));
+        planRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+        planLabel = label("سطح: " + plans.label(), 12f, true);
+        planLabel.setTextColor(TEAL);
+        planRow.addView(planLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        planUsage = label(plans.isPro() ? "بدون محدودیت" : (plans.remaining() + " درخواست باقی مانده"), 11f, false);
+        planUsage.setTextColor(MUTED);
+        planRow.addView(planUsage);
+        drawer.addView(planRow);
+
         LinearLayout recallRow = row();
         recallRow.setBackground(fill(0xffedf3ef, 9));
         recallRow.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -358,7 +371,7 @@ public final class MainActivity extends Activity {
         TextView headingLabel = label("گفت‌وگوها", 13.5f, true);
         heading.addView(headingLabel, new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(button("آرشیو", false, v -> { archivedView = !archivedView; refreshChatList(); }));
-        heading.addView(button("کلیدها", false, v -> { closeDrawer(); showKeys(); }));
+        heading.addView(button("فعال‌سازی", false, v -> { closeDrawer(); activateDialog(""); }));
         drawer.addView(heading);
 
         chatList = column();
@@ -462,11 +475,10 @@ public final class MainActivity extends Activity {
         TextView chevron = label(activeModelsOpen ? "\u25be" : "\u25b8", 13, true);
         chevron.setGravity(Gravity.CENTER);
         activeHead.addView(chevron);
-        activeHead.addView(button("به‌روز", false, v -> refreshModels()));
         panel.addView(activeHead);
 
         LinearLayout activeList = column();
-        for (String name : models.activeSorted()) {
+        for (String name : plans.allowedModels(models.activeSorted())) {
             LinearLayout line = row();
             line.setBackground(outlined(WHITE, 9, LINE));
             line.setPadding(dp(9), dp(6), dp(9), dp(6));
@@ -567,7 +579,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseCatalog() {
-        List<String> list = models.filtered(kindFilter, providerFilter, sortMode);
+        List<String> list = plans.allowedModels(models.filtered(kindFilter, providerFilter, sortMode));
         if (list.isEmpty()) {
             setStatus("مدلی با این فیلترها برای افزودن نیست.");
             return;
@@ -590,7 +602,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseModel() {
-        List<String> active = models.activeSorted();
+        List<String> active = plans.allowedModels(models.activeSorted());
         if (active.isEmpty()) { showModels(); return; }
         String[] labels = active.toArray(new String[0]);
         new AlertDialog.Builder(this).setTitle("مدل این گفت‌وگو").setItems(labels, (dialog, which) -> {
@@ -605,6 +617,40 @@ public final class MainActivity extends Activity {
         key = vault.main();
         getSharedPreferences("interface", MODE_PRIVATE).edit().putString("model", model).apply();
         controls();
+    }
+
+    /** Asks for an activation code and unlocks the plan it carries. */
+    private void activateDialog(String message) {
+        LinearLayout panel = column();
+        panel.setPadding(dp(18), dp(8), dp(18), dp(8));
+        TextView intro = label(message.isEmpty()
+            ? "برای فعال‌سازی سطح پلاس یا پرو، کد دریافتی را وارد کنید."
+            : message, 12.5f, false);
+        panel.addView(intro);
+        EditText field = new EditText(this);
+        field.setTypeface(regular);
+        field.setHint("EAD-PLUS-XXXXXXXX-00");
+        field.setTextDirection(View.TEXT_DIRECTION_LTR);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        panel.addView(field);
+        TextView feedback = label("", 12, false);
+        feedback.setTextColor(MUTED);
+        panel.addView(feedback);
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی").setView(panel)
+            .setNegativeButton("بستن", null).setPositiveButton("فعال کن", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            Plans.Activation result = plans.activate(field.getText().toString());
+            feedback.setText(result.message);
+            if (!result.ok) return;
+            dialog.dismiss();
+            List<String> allowed = plans.allowedModels(models.activeSorted());
+            if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
+            controls();
+            refreshChatList();
+            setStatus("سطح " + plans.label() + " فعال شد.");
+        });
     }
 
     private void showKeys() {
@@ -906,6 +952,8 @@ public final class MainActivity extends Activity {
         if (call != null) return;
         if (key.isEmpty()) { keyDialog(); return; }
         if (model.isEmpty()) { showModels(); return; }
+        if (!plans.canUse(model)) { activateDialog("این مدل در سطح " + plans.label() + " در دسترس نیست."); return; }
+        if (!plans.consume()) { activateDialog("سقف درخواست روزانهٔ سطح " + plans.label() + " پر شده است."); return; }
         String prompt = input.getText().toString().trim();
         final List<Attachment> files = new ArrayList<>(attachments);
         if (prompt.isEmpty() && files.isEmpty()) return;
@@ -1257,6 +1305,10 @@ public final class MainActivity extends Activity {
         boolean hasContent = !input.getText().toString().trim().isEmpty() || !attachments.isEmpty();
         sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
         sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
+        if (planLabel != null) {
+            planLabel.setText("سطح: " + plans.label());
+            planUsage.setText(plans.isPro() ? "بدون محدودیت" : (plans.remaining() + " درخواست باقی مانده"));
+        }
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
     }
