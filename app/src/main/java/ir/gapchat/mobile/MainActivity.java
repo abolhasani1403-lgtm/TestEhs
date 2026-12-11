@@ -96,6 +96,13 @@ public final class MainActivity extends Activity {
         archive = new Archive(this);
         Documents.init(this);
         key = vault.main();
+        if (key.isEmpty()) {
+            String bundled = bundledKey();
+            if (!bundled.isEmpty()) {
+                key = bundled;
+                try { vault.saveMain(bundled); } catch (Exception ignored) { }
+            }
+        }
         SharedPreferences prefs = getSharedPreferences("interface", MODE_PRIVATE);
         String savedModel = prefs.getString("model", "");
         List<String> active = models.active();
@@ -108,6 +115,15 @@ public final class MainActivity extends Activity {
         controls();
         if (saved != null) input.setText(saved.getString("draft", ""));
         if (key.isEmpty() && model.isEmpty()) setStatus("برای شروع، کلید API و یک مدل را انتخاب کنید.");
+    }
+
+    /** Reads the API key that was baked into the APK at build time, when present. */
+    private String bundledKey() {
+        try (InputStream in = getAssets().open("api_key.txt")) {
+            return new String(GapApi.readLimited(in, 4096), StandardCharsets.UTF_8).trim();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private Typeface loadFont(String name, Typeface fallback) {
@@ -228,7 +244,8 @@ public final class MainActivity extends Activity {
         modelParams.setMarginStart(dp(5));
         modelParams.setMarginEnd(dp(5));
         modelsRow.addView(modelLabel, modelParams);
-        modelsRow.addView(button("به‌روز", false, v -> refreshModels()));
+        ImageButton newChatButton = icon(R.drawable.ic_add, "گفت‌وگوی جدید", v -> newChat());
+        modelsRow.addView(newChatButton);
         modelsRow.addView(button("مدل‌ها", false, v -> showModels()));
         modelsRow.addView(button("چت‌ها", false, v -> openDrawer()));
 
@@ -340,8 +357,6 @@ public final class MainActivity extends Activity {
         LinearLayout heading = row();
         TextView headingLabel = label("گفت‌وگوها", 13.5f, true);
         heading.addView(headingLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageButton newChatIcon = icon(R.drawable.ic_add, "گفت‌وگوی جدید", v -> { newChat(); closeDrawer(); });
-        heading.addView(newChatIcon);
         heading.addView(button("آرشیو", false, v -> { archivedView = !archivedView; refreshChatList(); }));
         heading.addView(button("کلیدها", false, v -> { closeDrawer(); showKeys(); }));
         drawer.addView(heading);
@@ -447,6 +462,7 @@ public final class MainActivity extends Activity {
         TextView chevron = label(activeModelsOpen ? "\u25be" : "\u25b8", 13, true);
         chevron.setGravity(Gravity.CENTER);
         activeHead.addView(chevron);
+        activeHead.addView(button("به‌روز", false, v -> refreshModels()));
         panel.addView(activeHead);
 
         LinearLayout activeList = column();
