@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
 
     private Typeface regular, bold;
     private FrameLayout root;
+    private View drawerOverlay;
     private LinearLayout main, drawer, transcript, attachStrip, chatList, composer;
     private TextView brand, modelLabel, status;
     private EditText input;
@@ -103,10 +104,6 @@ public final class MainActivity extends Activity {
         chat = 0;
         prefs.edit().putLong("chat", 0).apply();
         build();
-        if (!model.isEmpty()) {
-            String bound = models.keyOf(model);
-            key = bound == null || bound.isEmpty() ? vault.main() : bound;
-        }
         render(null, "");
         controls();
         if (saved != null) input.setText(saved.getString("draft", ""));
@@ -197,6 +194,11 @@ public final class MainActivity extends Activity {
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         main = column();
         root.addView(main, new FrameLayout.LayoutParams(-1, -1));
+        drawerOverlay = new View(this);
+        drawerOverlay.setBackgroundColor(0x33000000);
+        drawerOverlay.setVisibility(View.GONE);
+        drawerOverlay.setOnClickListener(v -> closeDrawer());
+        root.addView(drawerOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout top = column();
         top.setPadding(dp(10), dp(8), dp(10), dp(6));
@@ -320,11 +322,8 @@ public final class MainActivity extends Activity {
         drawerHead.addView(drawerTitle, new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton drawerClose = icon(R.drawable.ic_close, "بستن فهرست گفت‌وگوها", v -> closeDrawer());
         drawerHead.addView(drawerClose);
+        drawerHead.setOnClickListener(v -> closeDrawer());
         drawer.addView(drawerHead);
-
-        Button newChat = button("+ گفت‌وگوی جدید", false, v -> { newChat(); closeDrawer(); });
-        newChat.setBackground(outlined(WHITE, 9, LINE));
-        drawer.addView(newChat);
 
         LinearLayout recallRow = row();
         recallRow.setBackground(fill(0xffedf3ef, 9));
@@ -341,18 +340,16 @@ public final class MainActivity extends Activity {
         LinearLayout heading = row();
         TextView headingLabel = label("گفت‌وگوها", 13.5f, true);
         heading.addView(headingLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageButton archiveToggle = icon(R.drawable.ic_archive, "نمایش گفت‌وگوهای آرشیوشده", v -> { archivedView = !archivedView; refreshChatList(); });
-        heading.addView(archiveToggle);
+        ImageButton newChatIcon = icon(R.drawable.ic_add, "گفت‌وگوی جدید", v -> { newChat(); closeDrawer(); });
+        heading.addView(newChatIcon);
+        heading.addView(button("آرشیو", false, v -> { archivedView = !archivedView; refreshChatList(); }));
+        heading.addView(button("کلیدها", false, v -> { closeDrawer(); showKeys(); }));
         drawer.addView(heading);
 
         chatList = column();
         ScrollView chatScroll = new ScrollView(this);
         chatScroll.addView(chatList, new ViewGroup.LayoutParams(-1, -2));
         drawer.addView(chatScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        Button importButton = button("انتقال آرشیو دسکتاپ", false, v -> importArchive());
-        importButton.setBackground(outlined(WHITE, 9, LINE));
-        drawer.addView(importButton);
 
         TextView hint = label("برای تغییر نام، سنجاق، آرشیو یا حذف، روی گفت‌وگو لمس طولانی کنید.", 11.5f, false);
         hint.setTextColor(MUTED);
@@ -361,8 +358,15 @@ public final class MainActivity extends Activity {
         drawer.setTranslationX(getResources().getDisplayMetrics().widthPixels);
     }
 
-    private void openDrawer() { drawer.animate().translationX(0).setDuration(180).start(); }
-    private void closeDrawer() { drawer.animate().translationX(getResources().getDisplayMetrics().widthPixels).setDuration(180).start(); }
+    private void openDrawer() {
+        drawerOverlay.setVisibility(View.VISIBLE);
+        drawer.animate().translationX(0).setDuration(180).start();
+    }
+
+    private void closeDrawer() {
+        drawerOverlay.setVisibility(View.GONE);
+        drawer.animate().translationX(getResources().getDisplayMetrics().widthPixels).setDuration(180).start();
+    }
 
     private void refreshChatList() {
         chatList.removeAllViews();
@@ -430,8 +434,9 @@ public final class MainActivity extends Activity {
         panel.addView(head);
 
         LinearLayout keyRow = row();
-        keyRow.addView(label("کلید فعال: " + vault.label(key), 12f, false), new LinearLayout.LayoutParams(0, -2, 1));
-        keyRow.addView(button("کلیدها", false, v -> showKeys()));
+        keyRow.addView(label(vault.hasMain()
+            ? "کلید API ذخیره شده است و همهٔ مدل‌ها از آن استفاده می‌کنند."
+            : "هنوز کلیدی ذخیره نشده؛ کلید فقط یک‌بار پرسیده می‌شود.", 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
         panel.addView(keyRow);
 
         LinearLayout activeHead = row();
@@ -560,22 +565,12 @@ public final class MainActivity extends Activity {
 
     private void addCatalogModel() {
         if (catalogPick.isEmpty()) { setStatus("اول یک مدل از فهرست انتخاب کنید."); return; }
-        if (key.isEmpty()) { keyDialog(); return; }
-        List<String> choices = new ArrayList<>();
-        choices.add("کلید اصلی");
-        for (String extra : vault.secondaries()) choices.add(vault.label(extra));
-        String[] labels = choices.toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle("کلید این مدل")
-            .setItems(labels, (dialog, which) -> {
-                String chosen = which == 0 ? "" : vault.secondaries().get(which - 1);
-                models.add(catalogPick, chosen);
-                model = catalogPick;
-                key = chosen.isEmpty() ? vault.main() : chosen;
-                getSharedPreferences("interface", MODE_PRIVATE).edit().putString("model", model).apply();
-                catalogPick = "";
-                controls();
-                showModels();
-            }).setNegativeButton("انصراف", null).show();
+        models.add(catalogPick);
+        model = catalogPick;
+        getSharedPreferences("interface", MODE_PRIVATE).edit().putString("model", model).apply();
+        catalogPick = "";
+        controls();
+        showModels();
     }
 
     private void chooseModel() {
@@ -591,8 +586,7 @@ public final class MainActivity extends Activity {
     private void selectModel(String name) {
         if (name == null || name.isEmpty()) return;
         model = name;
-        String bound = models.keyOf(name);
-        key = bound == null || bound.isEmpty() ? vault.main() : bound;
+        key = vault.main();
         getSharedPreferences("interface", MODE_PRIVATE).edit().putString("model", model).apply();
         controls();
     }
@@ -604,20 +598,9 @@ public final class MainActivity extends Activity {
         panel.addView(label(vault.hasMain() ? "•••••••• (ذخیره‌شده)" : "هنوز کلیدی ذخیره نشده", 11.5f, false));
         Button change = button(vault.hasMain() ? "تغییر کلید اصلی" : "افزودن کلید اصلی", false, v -> keyDialog());
         panel.addView(change);
-        panel.addView(label("کلیدهای دیگر", 12, true));
-        List<String> extras = vault.secondaries();
-        for (int i = 0; i < extras.size(); i++) {
-            final int index = i;
-            LinearLayout line = row();
-            line.setBackground(outlined(WHITE, 9, LINE));
-            line.setPadding(dp(9), dp(5), dp(9), dp(5));
-            line.addView(label(vault.label(extras.get(i)), 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
-            ImageButton remove = icon(R.drawable.ic_close, "حذف کلید", v -> { vault.removeSecondary(index); showKeys(); });
-            line.addView(remove);
-            panel.addView(line, new LinearLayout.LayoutParams(-1, -2));
-        }
-        Button addExtra = button("افزودن کلید دیگر", false, v -> extraKeyDialog());
-        panel.addView(addExtra);
+        TextView note = label("همهٔ مدل‌ها با همین کلید کار می‌کنند؛ کلید یک‌بار وارد می‌شود و دیگر پرسیده نمی‌شود.", 11f, false);
+        note.setTextColor(MUTED);
+        panel.addView(note);
         new AlertDialog.Builder(this).setTitle("کلیدهای API").setView(panel).setNegativeButton("بستن", null).show();
     }
 
@@ -650,7 +633,7 @@ public final class MainActivity extends Activity {
                         try {
                             vault.saveMain(value);
                             key = value;
-                            if (!models.active().contains(GapApi.DEFAULT_MODEL)) models.add(GapApi.DEFAULT_MODEL, "");
+                            if (!models.active().contains(GapApi.DEFAULT_MODEL)) models.add(GapApi.DEFAULT_MODEL);
                             if (model.isEmpty()) selectModel(GapApi.DEFAULT_MODEL);
                             feedback.setText(available.isEmpty() ? "کلید ذخیره شد." : "کلید معتبر است (" + available.size() + " مدل).");
                             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
