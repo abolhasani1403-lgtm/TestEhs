@@ -20,16 +20,31 @@ android {
     }
 }
 
-// Optionally bake the API key into the APK: gradle assembleDebug -PgapgptApiKey=<key>
-// or GAPGPT_API_KEY=<key> gradle assembleDebug. The key is never committed to git.
+// Build settings compiled into the APK. No secret is committed to git:
+//   -PgapgptApiKey=<key>        bakes the API key in so the app never asks for it
+//   -PgapgptLicenceSalt=<salt>  salt used to validate activation codes
+//   -PgapgptFreeModels=a,b      models allowed by the free plan
+//   -PgapgptFreeDailyLimit=15   daily request budget of the free plan
+//   -PgapgptPlusModels=a,b      models allowed by the plus plan
+//   -PgapgptPlusDailyLimit=100  daily request budget of the plus plan
 def bakedKey = (project.findProperty('gapgptApiKey') ?: System.getenv('GAPGPT_API_KEY') ?: '').toString().trim()
+def licenceSalt = (project.findProperty('gapgptLicenceSalt') ?: 'ead-2026').toString().trim()
+def freeModels = (project.findProperty('gapgptFreeModels') ?: 'gpt-6-luna').toString().trim()
+def freeLimit = (project.findProperty('gapgptFreeDailyLimit') ?: '15').toString().trim()
+def plusModels = (project.findProperty('gapgptPlusModels') ?: 'gpt-6-luna,gemini-3.8-flash,claude-sonnet-5').toString().trim()
+def plusLimit = (project.findProperty('gapgptPlusDailyLimit') ?: '100').toString().trim()
+
+def generated = file("$buildDir/generated/gapgpt")
+generated.mkdirs()
 if (bakedKey) {
-    def generated = file("$buildDir/generated/gapgpt")
-    generated.mkdirs()
     new File(generated, 'api_key.txt').setText(bakedKey, 'UTF-8')
-    android.sourceSets.main.assets.srcDirs += generated
-    logger.lifecycle("Baked API key into the APK assets")
+    logger.lifecycle("Baked the API key into the APK assets")
 }
+new File(generated, 'plans.json').setText(
+    '{"salt":"' + licenceSalt + '",'
+    + '"freeModels":"' + freeModels + '","freeDailyLimit":' + freeLimit + ','
+    + '"plusModels":"' + plusModels + '","plusDailyLimit":' + plusLimit + '}', 'UTF-8')
+android.sourceSets.main.assets.srcDirs += generated
 
 dependencies {
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
