@@ -54,6 +54,18 @@ final class Models {
         if (profiles.isEmpty() && catalog.contains(GapApi.DEFAULT_MODEL)) profiles.put(GapApi.DEFAULT_MODEL, "");
     }
 
+    /** Adds the models the API reports for the current key to the catalogue. */
+    void mergeCatalog(List<String> names) {
+        if (names == null) return;
+        int added = 0;
+        for (String name : names) {
+            if (name == null || name.trim().isEmpty()) continue;
+            String model = name.trim();
+            if (!catalog.contains(model)) { catalog.add(model); added++; }
+        }
+        save();
+    }
+
     void save() {
         try {
             JSONObject saved = new JSONObject();
