@@ -31,8 +31,12 @@ def bakedKey = (project.findProperty('gapgptApiKey') ?: System.getenv('GAPGPT_AP
 def licenceSalt = (project.findProperty('gapgptLicenceSalt') ?: 'ead-2026').toString().trim()
 def freeModels = (project.findProperty('gapgptFreeModels') ?: 'gpt-6-luna').toString().trim()
 def freeLimit = (project.findProperty('gapgptFreeDailyLimit') ?: '15').toString().trim()
-def plusModels = (project.findProperty('gapgptPlusModels') ?: 'gpt-6-luna,gemini-3.8-flash,claude-sonnet-5').toString().trim()
-def plusLimit = (project.findProperty('gapgptPlusDailyLimit') ?: '100').toString().trim()
+def freeWindow = (project.findProperty('gapgptFreeWindowHours') ?: '24').toString().trim()
+def plusModels = (project.findProperty('gapgptPlusModels') ?: 'gapgpt-gemma-26b-a4b,gapgpt-deepseek-v4.1-flash,gpt-6-luna,typesafe/jev-1.14,claude-haiku-5-5,gemini-3.5-flash-lite,gemini-3.8-flash,deepseek-v4.1-flash,deepseek-v4-pro,qwen3.8-flash,glm-5.3,gpt-5.4-mini,gpt-5.4-nano,o4-mini,gpt-4o-mini,o3-mini,gemini-flash-lite-latest,gemma-3-27b-it,deepseek-v4-flash-vision-exp,deepseek-r1,deepseek-reasoner,qwen3-coder,qwen3.6-35b-a3b,gapgpt-qwen-3.6,gapgpt-qwen-3.6-thinking,glm-5.3-flash,mimo-v2.6-flash,mimo-v2.6-pro,minimax-m3,gpt-5.6-luna,typesafe/jev-1.13,gpt-image-1-mini,gapgpt/qwen-image-2.1,gemini-2.5-flash-image,whisper-1,gapgpt/whisper-1,text-embedding-3-small,text-embedding-3-large,gemini-embedding-2,text-embedding-ada-002,gemini-embedding-001').toString().trim()
+def plusLimit = (project.findProperty('gapgptPlusDailyLimit') ?: '15').toString().trim()
+def plusWindow = (project.findProperty('gapgptPlusWindowHours') ?: '6').toString().trim()
+def proLimit = (project.findProperty('gapgptProDailyLimit') ?: '30').toString().trim()
+def proWindow = (project.findProperty('gapgptProWindowHours') ?: '6').toString().trim()
 
 def generated = file("$buildDir/generated/gapgpt")
 generated.mkdirs()
@@ -42,8 +46,9 @@ if (bakedKey) {
 }
 new File(generated, 'plans.json').setText(
     '{"salt":"' + licenceSalt + '",'
-    + '"freeModels":"' + freeModels + '","freeDailyLimit":' + freeLimit + ','
-    + '"plusModels":"' + plusModels + '","plusDailyLimit":' + plusLimit + '}', 'UTF-8')
+    + '"freeModels":"' + freeModels + '","freeDailyLimit":' + freeLimit + ',"freeWindowHours":' + freeWindow + ','
+    + '"plusModels":"' + plusModels + '","plusDailyLimit":' + plusLimit + ',"plusWindowHours":' + plusWindow + ','
+    + '"proDailyLimit":' + proLimit + ',"proWindowHours":' + proWindow + '}', 'UTF-8')
 android.sourceSets.main.assets.srcDirs += generated
 
 dependencies {

@@ -350,7 +350,7 @@ public final class MainActivity extends Activity {
         planLabel = label("سطح: " + plans.label(), 12f, true);
         planLabel.setTextColor(TEAL);
         planRow.addView(planLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        planUsage = label(plans.isPro() ? "بدون محدودیت" : (plans.remaining() + " درخواست باقی مانده"), 11f, false);
+        planUsage = label(plans.remaining() + " از " + plans.limit() + " درخواست (" + plans.windowHours() + " ساعته)", 11f, false);
         planUsage.setTextColor(MUTED);
         planRow.addView(planUsage);
         drawer.addView(planRow);
@@ -627,6 +627,19 @@ public final class MainActivity extends Activity {
             ? "برای فعال‌سازی سطح پلاس یا پرو، کد دریافتی را وارد کنید."
             : message, 12.5f, false);
         panel.addView(intro);
+        LinearLayout deviceRow = row();
+        deviceRow.setBackground(fill(0xfff3f6f4, 9));
+        deviceRow.setPadding(dp(9), dp(6), dp(9), dp(6));
+        deviceRow.addView(label("کد دستگاه: " + plans.deviceCode(), 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
+        deviceRow.addView(button("کپی", false, v -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("EAD", plans.deviceCode()));
+            setStatus("کد دستگاه کپی شد.");
+        }));
+        panel.addView(deviceRow);
+        TextView deviceHint = label("این کد دستگاه را برای سازندهٔ کدها بفرستید تا کد مخصوص همین گوشی ساخته شود.", 11f, false);
+        deviceHint.setTextColor(MUTED);
+        panel.addView(deviceHint);
         EditText field = new EditText(this);
         field.setTypeface(regular);
         field.setHint("EAD-PLUS-XXXXXXXX-00");
@@ -1307,7 +1320,7 @@ public final class MainActivity extends Activity {
         sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
         if (planLabel != null) {
             planLabel.setText("سطح: " + plans.label());
-            planUsage.setText(plans.isPro() ? "بدون محدودیت" : (plans.remaining() + " درخواست باقی مانده"));
+            planUsage.setText(plans.remaining() + " از " + plans.limit() + " درخواست (" + plans.windowHours() + " ساعته)");
         }
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
