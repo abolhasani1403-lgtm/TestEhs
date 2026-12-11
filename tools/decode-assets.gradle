@@ -1,0 +1,28 @@
+// Decodes base64-encoded binary assets (fonts) into app/src/main/assets so the
+// APK is packaged with the real font files. Needed because the repository is
+// published through an API that only accepts text content.
+def assetPairs = [
+    ['.base64-assets/Vazirmatn-Bold.ttf.b64', 'app/src/main/assets/Vazirmatn-Bold.ttf'],
+    ['.base64-assets/Vazirmatn-Regular.ttf.b64', 'app/src/main/assets/Vazirmatn-Regular.ttf'],
+]
+
+tasks.register('decodeBinaryAssets') {
+    group = 'build'
+    description = 'Decodes base64-encoded binary assets into app/src/main/assets'
+    doLast {
+        assetPairs.each { pair ->
+            def src = rootProject.file(pair[0])
+            def dst = rootProject.file(pair[1])
+            if (!src.exists()) {
+                logger.lifecycle("decodeBinaryAssets: ${pair[0]} not found, skipped")
+                return
+            }
+            byte[] bytes = java.util.Base64.getMimeDecoder().decode(src.getText('UTF-8'))
+            dst.parentFile.mkdirs()
+            dst.bytes = bytes
+            logger.lifecycle("decodeBinaryAssets: ${pair[1]} (${bytes.length} bytes)")
+        }
+    }
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn 'decodeBinaryAssets' }
