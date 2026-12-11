@@ -63,8 +63,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        regular=Typeface.createFromAsset(getAssets(), "Vazirmatn-Regular.ttf");
-        bold=Typeface.createFromAsset(getAssets(), "Vazirmatn-Bold.ttf");
+        CrashGuard.install(this);
+        try { init(saved); } catch (Throwable t) { fatal(t); }
+    }
+    private void init(Bundle saved) {
+        regular=loadFont("Vazirmatn-Regular.ttf", Typeface.create("sans-serif", Typeface.NORMAL));
+        bold=loadFont("Vazirmatn-Bold.ttf", Typeface.create("sans-serif", Typeface.BOLD));
         prefs=getSharedPreferences("interface", MODE_PRIVATE);
         archive=new Archive(this);
         vault=new KeyVault(this);
@@ -84,6 +88,31 @@ public final class MainActivity extends Activity {
         render(null, "");
         controls();
         if (keyFailed) setStatus("کلید قبلی قابل بازیابی نیست؛ دوباره آن را وارد کنید.");
+    }
+    private Typeface loadFont(String name, Typeface fallback) {
+        try { Typeface face=Typeface.createFromAsset(getAssets(), name); return face==null?fallback:face; }
+        catch (Throwable t) { android.util.Log.w("GapGPT","font "+name+" unavailable",t); return fallback; }
+    }
+    private void fatal(Throwable t) {
+        try {
+            android.util.Log.e("GapGPT","startup failure",t);
+            ScrollView view=new ScrollView(this);
+            TextView text=new TextView(this);
+            text.setTypeface(Typeface.MONOSPACE); text.setTextSize(11);
+            text.setPadding(dp(12),dp(12),dp(12),dp(12));
+            text.setText("برنامه هنگام شروع با خطا متوقف شد:\n\n"+describe(t));
+            view.addView(text);
+            setContentView(view);
+        } catch (Throwable ignored) { }
+    }
+    private static String describe(Throwable t) {
+        StringBuilder sb=new StringBuilder();
+        sb.append(t.getClass().getName()).append(": ").append(t.getMessage()==null?"(بدون پیام)":t.getMessage()).append('\n');
+        StackTraceElement[] trace=t.getStackTrace();
+        for(int i=0;i<Math.min(trace.length,40);i++) sb.append("  at ").append(trace[i]).append('\n');
+        Throwable cause=t.getCause();
+        if(cause!=null) sb.append("\nCaused by: ").append(describe(cause));
+        return sb.toString();
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
@@ -165,13 +194,14 @@ public final class MainActivity extends Activity {
     private void controls() {
         boolean busy=call!=null;
         keyButton.setText(key.isEmpty()?"افزودن کلید":"کلید API");
-        modelButton.setText(model + (GapApi.kind(model).equals("image")?"  ·  تصویر":GapApi.kind(model).equals("audio")?"  ·  صوت":""));
+        String kind=GapApi.kind(model==null?"":model);
+        modelButton.setText((model==null?"":model) + (kind.equals("image")?"  ·  تصویر":kind.equals("audio")?"  ·  صوت":""));
         fileName.setText("پیوست: " + attachment);
         fileBar.setVisibility(selected==null?View.GONE:View.VISIBLE);
         for (View view:new View[]{keyButton,modelButton,newButton,historyButton,input,fileBar}) {
             view.setEnabled(!busy); view.setAlpha(busy?.65f:1f);
         }
-        fileButton.setEnabled(!busy && GapApi.usesAttachments(model)); fileButton.setAlpha(fileButton.isEnabled()?1f:.55f);
+        fileButton.setEnabled(!busy && GapApi.usesAttachments(model==null?"":model)); fileButton.setAlpha(fileButton.isEnabled()?1f:.55f);
         fileBar.getChildAt(1).setEnabled(!busy);
         sendButton.setText(busy?"توقف":"ارسال");
     }
@@ -412,7 +442,9 @@ public final class MainActivity extends Activity {
     }
     private void render(String pendingPrompt,String pendingAttachment){
         transcript.removeAllViews();
-        List<Archive.Turn> turns=archive.turns(chat,40);
+        List<Archive.Turn> turns;
+        try { turns=archive.turns(chat,40); }
+        catch (Throwable t) { turns=new ArrayList<>(); android.util.Log.w("GapGPT","history unavailable",t); }
         if(turns.size()==40){ TextView hint=label("۴۰ نوبت آخر این گفت‌وگو",12,false); transcript.addView(hint); }
         if(turns.isEmpty() && pendingPrompt==null){
             TextView welcome=label("چطور می‌توانم کمک کنم؟",23,true); welcome.setGravity(Gravity.CENTER); welcome.setPadding(dp(7),dp(42),dp(7),dp(8)); transcript.addView(welcome);
