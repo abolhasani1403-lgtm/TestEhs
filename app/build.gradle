@@ -1,0 +1,21 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+apply from: rootProject.file('tools/decode-assets.gradle')
+
+android {
+    namespace 'ir.gapchat.mobile'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ir.gapchat.mobile'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
