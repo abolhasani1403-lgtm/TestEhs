@@ -203,4 +203,48 @@ final class Archive extends SQLiteOpenHelper {
     String draft(long chatId) { return prefs.getString("draft_" + chatId, ""); }
 
     void clearDraft(long chatId) { prefs.edit().remove("draft_" + chatId).apply(); }
+
+    /** Imports chats and turns from the desktop archive (chats.sqlite3). */
+    int importDesktop(SQLiteDatabase source) {
+        int imported = 0;
+        java.util.Map<Long,Long> mapping = new java.util.HashMap<>();
+        try (Cursor c = source.rawQuery("SELECT id,title,model,pinned,archived FROM chats", null)) {
+            while (c.moveToNext()) {
+                ContentValues values = new ContentValues();
+                values.put("title", c.getString(1) == null ? "" : c.getString(1));
+                values.put("model", c.getString(2) == null ? "" : c.getString(2));
+                values.put("updated", System.currentTimeMillis());
+                values.put("pinned", c.getInt(3));
+                values.put("archived", c.getInt(4));
+                mapping.put(c.getLong(0), getWritableDatabase().insertOrThrow("chats", null, values));
+            }
+        }
+        try (Cursor c = source.rawQuery("SELECT id,chat_id,display,answer FROM turns ORDER BY id", null)) {
+            while (c.moveToNext()) {
+                Long target = mapping.get(c.getLong(1));
+                if (target == null) continue;
+                ContentValues values = new ContentValues();
+                values.put("chat_id", target);
+                values.put("prompt", c.getString(2) == null ? "" : c.getString(2));
+                values.put("attachment", attachmentNames(source, c.getLong(0)));
+                values.put("reply", c.getString(3) == null ? "" : c.getString(3));
+                values.put("file", "");
+                values.put("mime", "");
+                getWritableDatabase().insertOrThrow("turns", null, values);
+                imported++;
+            }
+        }
+        return imported;
+    }
+
+    private String attachmentNames(SQLiteDatabase source, long turnId) {
+        StringBuilder names = new StringBuilder();
+        try (Cursor c = source.rawQuery("SELECT name FROM attachments WHERE turn_id=? ORDER BY position", new String[]{Long.toString(turnId)})) {
+            while (c.moveToNext()) {
+                if (names.length() > 0) names.append("، ");
+                names.append(c.getString(0));
+            }
+        } catch (Exception ignored) { }
+        return names.toString();
+    }
 }
