@@ -147,9 +147,6 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController ctl=getWindow().getInsetsController();
-            if (ctl != null) ctl.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             root.setOnApplyWindowInsetsListener((view,insets)->{
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom,insets.getInsets(WindowInsets.Type.ime()).bottom));
@@ -183,6 +180,20 @@ public final class MainActivity extends Activity {
         setContentView(root);
         root.requestFocus();
         root.requestApplyInsets();
+        // The window insets controller only exists once the decor view is created,
+        // so it must be asked for after setContentView (some devices return null before that).
+        if (Build.VERSION.SDK_INT >= 30) root.post(() -> applyLightBars(0));
+    }
+    private void applyLightBars(int attempt) {
+        try {
+            WindowInsetsController ctl=getWindow().getInsetsController();
+            if (ctl==null) {
+                if (attempt<3) root.postDelayed(() -> applyLightBars(attempt+1), 120);
+                return;
+            }
+            ctl.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        } catch (Throwable ignored) { }
     }
     private EditText edit(String hint, boolean multiline) {
         EditText e=new EditText(this); e.setTypeface(regular); e.setTextColor(INK); e.setTextSize(15); e.setHint(hint);
