@@ -32,8 +32,10 @@ final class MathView {
         web.getSettings().setJavaScriptEnabled(true);
         web.setBackgroundColor(0x00000000);
         web.setVerticalScrollBarEnabled(false);
-        web.setHorizontalScrollBarEnabled(false);
+        web.setHorizontalScrollBarEnabled(true);
+        web.getSettings().setUseWideViewPort(true);
         web.getSettings().setLoadWithOverviewMode(false);
+        web.getSettings().setTextZoom(100);
         holder.addView(web, new LinearLayout.LayoutParams(-1, dp(context, 52)));
 
         final TextView fallback = fallback(context, formula, inline);
@@ -82,12 +84,12 @@ final class MathView {
         String script = inline
             ? "katex.render(el.textContent,el,{displayMode:false,throwOnError:false});"
             : "renderMathInElement(el,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true}],throwOnError:false});";
-        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
             + "<link rel=\"stylesheet\" href=\"" + BASE + "katex.min.css\">"
             + "<script defer src=\"" + BASE + "katex.min.js\"></script>"
             + "<script defer src=\"" + BASE + "contrib/auto-render.min.js\"></script>"
             + "</head><body style=\"margin:0;background:transparent;\">"
-            + "<div id=\"formula\">" + escaped + "</div>"
+            + "<div id=\"formula\" style=\"font-size:16px;line-height:1.6;white-space:nowrap;\">" + escaped + "</div>"
             + "<script>window.addEventListener('load',function(){"
             + "var el=document.getElementById('formula');"
             + "try{" + script + "}catch(e){}"
