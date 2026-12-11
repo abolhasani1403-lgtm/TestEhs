@@ -5,22 +5,21 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Model catalogue and active model profiles, mirroring the desktop app:
- * every active model may carry its own API key, and the catalogue can be
- * filtered by kind and provider and sorted by kind, provider or name.
+ * Model catalogue and the list of active models. Every active model uses the
+ * single API key the app stores, so no key is ever asked per model.
  */
 final class Models {
     private static final String PREFS = "models";
     private final SharedPreferences prefs;
     private final Context context;
     private final List<String> catalog = new ArrayList<>();
-    private final Map<String,String> profiles = new LinkedHashMap<>();
+    private final Set<String> profiles = new LinkedHashSet<>();
 
     Models(Context context) {
         this.context = context.getApplicationContext();
@@ -47,50 +46,33 @@ final class Models {
             JSONObject saved = new JSONObject(prefs.getString("desktop_models", "{}"));
             for (java.util.Iterator<String> it = saved.keys(); it.hasNext(); ) {
                 String model = it.next();
-                if (!catalog.contains(model)) continue;
-                profiles.put(model, saved.optString(model, ""));
+                if (catalog.contains(model)) profiles.add(model);
             }
         } catch (Exception ignored) { }
-        if (profiles.isEmpty() && catalog.contains(GapApi.DEFAULT_MODEL)) profiles.put(GapApi.DEFAULT_MODEL, "");
-    }
-
-    /** Adds the models the API reports for the current key to the catalogue. */
-    void mergeCatalog(List<String> names) {
-        if (names == null) return;
-        int added = 0;
-        for (String name : names) {
-            if (name == null || name.trim().isEmpty()) continue;
-            String model = name.trim();
-            if (!catalog.contains(model)) { catalog.add(model); added++; }
-        }
-        save();
+        if (profiles.isEmpty() && catalog.contains(GapApi.DEFAULT_MODEL)) profiles.add(GapApi.DEFAULT_MODEL);
     }
 
     void save() {
         try {
             JSONObject saved = new JSONObject();
-            for (Map.Entry<String,String> entry : profiles.entrySet()) saved.put(entry.getKey(), entry.getValue());
+            for (String model : profiles) saved.put(model, "");
             prefs.edit().putString("desktop_models", saved.toString()).apply();
         } catch (Exception ignored) { }
     }
 
     List<String> catalog() { return new ArrayList<>(catalog); }
-    List<String> active() { return new ArrayList<>(profiles.keySet()); }
-    boolean isActive(String model) { return profiles.containsKey(model); }
-    String keyOf(String model) { return profiles.containsKey(model) ? profiles.get(model) : null; }
+    List<String> active() { return new ArrayList<>(profiles); }
+    boolean isActive(String model) { return profiles.contains(model); }
     int count() { return profiles.size(); }
 
-    void add(String model, String key) {
-        if (model == null || model.isEmpty() || profiles.containsKey(model)) return;
-        profiles.put(model, key == null ? "" : key);
+    void add(String model) {
+        if (model == null || model.isEmpty() || profiles.contains(model)) return;
+        profiles.add(model);
         save();
     }
 
-    void remove(String model) { profiles.remove(model); save(); }
-
-    void bindKey(String model, String key) {
-        if (!profiles.containsKey(model)) return;
-        profiles.put(model, key == null ? "" : key);
+    void remove(String model) {
+        profiles.remove(model);
         save();
     }
 
@@ -103,7 +85,7 @@ final class Models {
     List<String> filtered(String kind, String provider, String sortMode) {
         List<String> list = new ArrayList<>();
         for (String model : catalog) {
-            if (profiles.containsKey(model)) continue;
+            if (profiles.contains(model)) continue;
             if (kind != null && !kind.isEmpty() && !kind.equals(GapApi.kind(model))) continue;
             if (provider != null && !provider.isEmpty() && !provider.equals(providerOf(model))) continue;
             list.add(model);
@@ -135,6 +117,17 @@ final class Models {
         if ("image".equals(kind)) return 1;
         if ("audio".equals(kind)) return 2;
         return 0;
+    }
+
+    /** Adds the models the API reports for the current key to the catalogue. */
+    void mergeCatalog(List<String> names) {
+        if (names == null) return;
+        for (String name : names) {
+            if (name == null || name.trim().isEmpty()) continue;
+            String model = name.trim();
+            if (!catalog.contains(model)) catalog.add(model);
+        }
+        save();
     }
 
     /** Provider label, matching the desktop mapping. */
