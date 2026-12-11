@@ -212,10 +212,23 @@ public final class MainActivity extends Activity {
         brandParams.gravity = Gravity.CENTER_HORIZONTAL;
         top.addView(brand, brandParams);
 
-        ImageButton openChats = icon(R.drawable.ic_chat, "فهرست گفت‌وگوها", v -> openDrawer());
-        LinearLayout.LayoutParams openChatsParams = new LinearLayout.LayoutParams(dp(34), dp(34));
-        openChatsParams.gravity = Gravity.CENTER_VERTICAL;
-        top.addView(openChats, openChatsParams);
+        LinearLayout modelsRow = row();
+        top.addView(modelsRow);
+        modelsRow.addView(button("مدل", false, v -> chooseModel()));
+        modelLabel = label("انتخاب مدل", 13, false);
+        modelLabel.setGravity(Gravity.CENTER_VERTICAL);
+        modelLabel.setBackground(outlined(WHITE, 9, LINE));
+        modelLabel.setPadding(dp(9), dp(6), dp(9), dp(6));
+        modelLabel.setSingleLine(true);
+        modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        modelLabel.setOnClickListener(v -> chooseModel());
+        LinearLayout.LayoutParams modelParams = new LinearLayout.LayoutParams(0, -2, 1);
+        modelParams.setMarginStart(dp(5));
+        modelParams.setMarginEnd(dp(5));
+        modelsRow.addView(modelLabel, modelParams);
+        modelsRow.addView(button("به‌روز", false, v -> refreshModels()));
+        modelsRow.addView(button("مدل‌ها", false, v -> showModels()));
+        modelsRow.addView(button("چت‌ها", false, v -> openDrawer()));
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -309,22 +322,6 @@ public final class MainActivity extends Activity {
         drawerHead.addView(drawerClose);
         drawer.addView(drawerHead);
 
-        LinearLayout modelsRow = row();
-        drawer.addView(modelsRow);
-        Button modelsButton = button("مدل‌ها", false, v -> showModels());
-        modelsRow.addView(modelsButton);
-        modelLabel = label("انتخاب مدل", 13, false);
-        modelLabel.setGravity(Gravity.CENTER_VERTICAL);
-        modelLabel.setBackground(outlined(WHITE, 9, LINE));
-        modelLabel.setPadding(dp(9), dp(6), dp(9), dp(6));
-        modelLabel.setSingleLine(true);
-        modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        modelLabel.setOnClickListener(v -> chooseModel());
-        LinearLayout.LayoutParams modelParams = new LinearLayout.LayoutParams(0, -2, 1);
-        modelParams.setMarginStart(dp(6));
-        modelParams.setMarginEnd(dp(6));
-        modelsRow.addView(modelLabel, modelParams);
-
         Button newChat = button("+ گفت‌وگوی جدید", false, v -> { newChat(); closeDrawer(); });
         newChat.setBackground(outlined(WHITE, 9, LINE));
         drawer.addView(newChat);
@@ -398,7 +395,27 @@ public final class MainActivity extends Activity {
     private String sortMode = "kind", kindFilter = "", providerFilter = "", catalogPick = "";
 
     private AlertDialog modelsDialog;
-    private boolean activeModelsOpen = true;
+    private boolean activeModelsOpen = false;
+
+    /** Fetches the model list for the active key and adds it to the catalogue. */
+    private void refreshModels() {
+        if (key.isEmpty()) { keyDialog(); return; }
+        setStatus("در حال به‌روزرسانی فهرست مدل‌ها…");
+        io.submit(() -> {
+            try {
+                List<String> available = new GapApi.Call().models(key);
+                models.mergeCatalog(available);
+                final int count = available.size();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    setStatus(count > 0 ? count + " مدل برای این کلید در دسترس است." : "مدلی از سرویس برنگشت.");
+                    if (modelsDialog != null && modelsDialog.isShowing()) showModels();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> { if (!isDestroyed()) setStatus("به‌روزرسانی فهرست مدل‌ها ممکن نشد."); });
+            }
+        });
+    }
 
     private void showModels() {
         if (modelsDialog != null && modelsDialog.isShowing()) modelsDialog.dismiss();
@@ -448,9 +465,16 @@ public final class MainActivity extends Activity {
             line.addView(remove);
             activeList.addView(line, new LinearLayout.LayoutParams(-1, -2));
         }
-        ScrollView activeScroll = new ScrollView(this);
-        activeScroll.addView(activeList, new ViewGroup.LayoutParams(-1, -2));
-        panel.addView(activeScroll, new LinearLayout.LayoutParams(-1, dp(170)));
+        if (activeModelsOpen) {
+            ScrollView activeScroll = new ScrollView(this);
+            activeScroll.addView(activeList, new ViewGroup.LayoutParams(-1, -2));
+            panel.addView(activeScroll, new LinearLayout.LayoutParams(-1, dp(160)));
+        } else {
+            TextView summary = label("برای دیدن مدل‌های فعال روی همین عنوان بزنید.", 11.5f, false);
+            summary.setTextColor(MUTED);
+            summary.setPadding(dp(4), dp(4), dp(4), dp(2));
+            panel.addView(summary);
+        }
         activeHead.setOnClickListener(v -> { activeModelsOpen = !activeModelsOpen; showModels(); });
 
         panel.addView(label("افزودن مدل:", 12f, true));
@@ -575,19 +599,19 @@ public final class MainActivity extends Activity {
 
     private void showKeys() {
         LinearLayout panel = column();
-        panel.setPadding(dp(16), dp(10), dp(16), dp(10));
-        panel.addView(label("کلید اصلی", 13, true));
-        panel.addView(label(vault.hasMain() ? "•••••••• (ذخیره‌شده)" : "هنوز کلیدی ذخیره نشده", 12.5f, false));
+        panel.setPadding(dp(14), dp(6), dp(14), dp(8));
+        panel.addView(label("کلید اصلی", 12, true));
+        panel.addView(label(vault.hasMain() ? "•••••••• (ذخیره‌شده)" : "هنوز کلیدی ذخیره نشده", 11.5f, false));
         Button change = button(vault.hasMain() ? "تغییر کلید اصلی" : "افزودن کلید اصلی", false, v -> keyDialog());
         panel.addView(change);
-        panel.addView(label("کلیدهای دیگر", 13, true));
+        panel.addView(label("کلیدهای دیگر", 12, true));
         List<String> extras = vault.secondaries();
         for (int i = 0; i < extras.size(); i++) {
             final int index = i;
             LinearLayout line = row();
             line.setBackground(outlined(WHITE, 9, LINE));
-            line.setPadding(dp(10), dp(7), dp(10), dp(7));
-            line.addView(label(vault.label(extras.get(i)), 12.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
+            line.setPadding(dp(9), dp(5), dp(9), dp(5));
+            line.addView(label(vault.label(extras.get(i)), 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
             ImageButton remove = icon(R.drawable.ic_close, "حذف کلید", v -> { vault.removeSecondary(index); showKeys(); });
             line.addView(remove);
             panel.addView(line, new LinearLayout.LayoutParams(-1, -2));
