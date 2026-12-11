@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.text.Html;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Base64;
@@ -45,7 +46,11 @@ import java.util.concurrent.*;
  * rounded composer at the bottom, with the chat list in a slide-in drawer.
  */
 public final class MainActivity extends Activity {
-    private static final int PICK = 41, EXPORT = 42;
+    private static final int PICK = 41, EXPORT = 42, IMPORT = 43;
+    private static final String BRACKET_OPEN = "\\[";
+    private static final String BRACKET_CLOSE = "\\]";
+    private static final String PAREN_OPEN = "\\(";
+    private static final String PAREN_CLOSE = "\\)";
     private static final int INK=0xff202622, TEAL=0xff245944, MUTED=0xff6f7b76, USER=0xffedf5f0;
     private static final int COMPOSER=0xffebebed, SEND=0xff303033, LINE=0xffd4ddd7, WHITE=0xffffffff;
 
@@ -163,10 +168,14 @@ public final class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTypeface(bold);
-        b.setTextSize(12.5f);
+        b.setTextSize(12f);
         b.setTextColor(primary ? WHITE : TEAL);
-        b.setBackground(fill(primary ? SEND : USER, 10));
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setBackground(fill(primary ? SEND : USER, 9));
+        b.setPadding(dp(9), 0, dp(9), 0);
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         b.setOnClickListener(click);
         return b;
     }
@@ -175,7 +184,7 @@ public final class MainActivity extends Activity {
         b.setImageResource(resource);
         b.setContentDescription(description);
         b.setBackground(fill(0x00000000, 18));
-        b.setPadding(dp(7), dp(7), dp(7), dp(7));
+        b.setPadding(dp(6), dp(6), dp(6), dp(6));
         b.setOnClickListener(click);
         return b;
     }
@@ -191,11 +200,11 @@ public final class MainActivity extends Activity {
         top.setBackgroundColor(WHITE);
         main.addView(top);
 
-        brand = label("GapGPT", 15, true);
+        brand = label("EAD", 15, true);
         brand.setTextColor(TEAL);
         brand.setGravity(Gravity.CENTER);
         brand.setBackground(outlined(USER, 14, 0xffd9e9df));
-        brand.setPadding(dp(16), dp(4), dp(16), dp(4));
+        brand.setPadding(dp(13), dp(3), dp(13), dp(3));
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(-2, -2);
         brandParams.gravity = Gravity.CENTER_HORIZONTAL;
         top.addView(brand, brandParams);
@@ -207,7 +216,7 @@ public final class MainActivity extends Activity {
         modelLabel = label("انتخاب مدل", 13, false);
         modelLabel.setGravity(Gravity.CENTER_VERTICAL);
         modelLabel.setBackground(outlined(WHITE, 9, LINE));
-        modelLabel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        modelLabel.setPadding(dp(9), dp(6), dp(9), dp(6));
         modelLabel.setSingleLine(true);
         modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         modelLabel.setOnClickListener(v -> chooseModel());
@@ -263,6 +272,11 @@ public final class MainActivity extends Activity {
         sendButton = icon(R.drawable.ic_send, "ارسال پیام", v -> { if (call != null) stop(); else send(); });
         sendButton.setBackground(fill(SEND, 18));
         composer.addView(sendButton);
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            public void afterTextChanged(Editable editable) { archive.saveDraft(chat, editable.toString()); controls(); }
+        });
 
         buildDrawer();
         setContentView(root);
@@ -325,6 +339,10 @@ public final class MainActivity extends Activity {
         chatScroll.addView(chatList, new ViewGroup.LayoutParams(-1, -2));
         drawer.addView(chatScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        Button importButton = button("انتقال آرشیو دسکتاپ", false, v -> importArchive());
+        importButton.setBackground(outlined(WHITE, 9, LINE));
+        drawer.addView(importButton);
+
         TextView hint = label("برای تغییر نام، سنجاق، آرشیو یا حذف، روی گفت‌وگو لمس طولانی کنید.", 11.5f, false);
         hint.setTextColor(MUTED);
         drawer.addView(hint);
@@ -365,38 +383,63 @@ public final class MainActivity extends Activity {
 
     private String sortMode = "kind", kindFilter = "", providerFilter = "", catalogPick = "";
 
+    private AlertDialog modelsDialog;
+    private boolean activeModelsOpen = true;
+
     private void showModels() {
+        if (modelsDialog != null && modelsDialog.isShowing()) modelsDialog.dismiss();
         LinearLayout panel = column();
-        panel.setPadding(dp(16), dp(10), dp(16), dp(10));
+        panel.setPadding(dp(14), dp(8), dp(14), dp(10));
+
+        LinearLayout head = row();
+        TextView title = label("مدل‌ها", 14, true);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton close = icon(R.drawable.ic_close, "بستن پنجرهٔ مدل‌ها", v -> { if (modelsDialog != null) modelsDialog.dismiss(); });
+        head.addView(close);
+        panel.addView(head);
 
         LinearLayout keyRow = row();
-        keyRow.addView(label("کلید فعال: " + vault.label(key), 12.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
+        keyRow.addView(label("کلید فعال: " + vault.label(key), 12f, false), new LinearLayout.LayoutParams(0, -2, 1));
         keyRow.addView(button("کلیدها", false, v -> showKeys()));
         panel.addView(keyRow);
 
-        panel.addView(label("مدل‌های فعال (" + models.count() + ")", 12.5f, true));
+        LinearLayout activeHead = row();
+        activeHead.setBackground(fill(0xfff3f6f4, 9));
+        activeHead.setPadding(dp(10), dp(6), dp(10), dp(6));
+        TextView activeTitle = label("مدل‌های فعال (" + models.count() + ")", 12f, true);
+        activeHead.addView(activeTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView chevron = label(activeModelsOpen ? "\u25be" : "\u25b8", 13, true);
+        chevron.setGravity(Gravity.CENTER);
+        activeHead.addView(chevron);
+        panel.addView(activeHead);
+
+        LinearLayout activeList = column();
         for (String name : models.activeSorted()) {
             LinearLayout line = row();
             line.setBackground(outlined(WHITE, 9, LINE));
-            line.setPadding(dp(10), dp(7), dp(10), dp(7));
-            TextView nameView = label(name, 12.5f, false);
+            line.setPadding(dp(9), dp(6), dp(9), dp(6));
+            TextView nameView = label(name, 12f, false);
             nameView.setSingleLine(true);
             nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             line.addView(nameView, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView tag = label(GapApi.kind(name).equals("image") ? "تصویر" : GapApi.kind(name).equals("audio") ? "گفتار" : "متنی", 11, false);
+            TextView tag = label(GapApi.kind(name).equals("image") ? "تصویر" : GapApi.kind(name).equals("audio") ? "گفتار" : "متنی", 10.5f, false);
             tag.setTextColor(MUTED);
             line.addView(tag);
             ImageButton remove = icon(R.drawable.ic_close, "بازگرداندن " + name + " به فهرست", v -> {
                 models.remove(name);
-                if (name.equals(model)) { model = ""; }
+                if (name.equals(model)) model = "";
                 showModels();
                 controls();
             });
             line.addView(remove);
-            panel.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            activeList.addView(line, new LinearLayout.LayoutParams(-1, -2));
         }
+        ScrollView activeScroll = new ScrollView(this);
+        activeScroll.addView(activeList, new ViewGroup.LayoutParams(-1, -2));
+        panel.addView(activeScroll, new LinearLayout.LayoutParams(-1, dp(170)));
+        activeHead.setOnClickListener(v -> { activeModelsOpen = !activeModelsOpen; showModels(); });
 
-        panel.addView(label("افزودن مدل:", 12.5f, true));
+        panel.addView(label("افزودن مدل:", 12f, true));
         LinearLayout filters = row();
         filters.addView(button(sortLabel(), false, v -> chooseSort()));
         filters.addView(button(kindLabel(), false, v -> chooseKind()));
@@ -404,18 +447,24 @@ public final class MainActivity extends Activity {
         panel.addView(filters);
 
         LinearLayout addRow = row();
-        TextView pick = label(catalogPick.isEmpty() ? "یک مدل انتخاب کنید" : catalogPick, 12.5f, false);
+        TextView pick = label(catalogPick.isEmpty() ? "یک مدل انتخاب کنید" : catalogPick, 12f, false);
         pick.setSingleLine(true);
         pick.setEllipsize(android.text.TextUtils.TruncateAt.END);
         pick.setBackground(outlined(WHITE, 9, LINE));
-        pick.setPadding(dp(10), dp(8), dp(10), dp(8));
+        pick.setPadding(dp(9), dp(6), dp(9), dp(6));
         pick.setOnClickListener(v -> chooseCatalog());
         addRow.addView(pick, new LinearLayout.LayoutParams(0, -2, 1));
         addRow.addView(button("افزودن مدل", false, v -> addCatalogModel()));
         panel.addView(addRow);
 
-        new AlertDialog.Builder(this).setTitle("مدل‌ها").setView(panel)
-            .setNegativeButton("بستن", null).setPositiveButton("مدل‌های فعال", null).show();
+        LinearLayout footer = row();
+        footer.setGravity(Gravity.CENTER);
+        footer.addView(button("بستن", false, v -> { if (modelsDialog != null) modelsDialog.dismiss(); }));
+        panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
+        modelsDialog = new AlertDialog.Builder(this).setView(panel).create();
+        modelsDialog.setCanceledOnTouchOutside(false);
+        modelsDialog.show();
     }
 
     private String sortLabel() { return "مرتب‌سازی: " + ("provider".equals(sortMode) ? "ارائه‌دهنده" : "name".equals(sortMode) ? "نام" : "نوع"); }
@@ -637,6 +686,35 @@ public final class MainActivity extends Activity {
 
     // ----------------------------------------------------------- attachments
 
+    private void importArchive() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try { startActivityForResult(intent, IMPORT); }
+        catch (android.content.ActivityNotFoundException e) { setStatus("فایل‌گزین روی دستگاه موجود نیست."); }
+    }
+
+    private Bitmap decodeThumbnail(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / sample > 160) sample *= 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                return BitmapFactory.decodeStream(in, null, options);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void pickFile() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.setType("*/*");
@@ -656,6 +734,34 @@ public final class MainActivity extends Activity {
                 uris.add(data.getData());
             }
             for (Uri uri : uris) addAttachment(uri);
+        } else if (request == IMPORT && result == RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
+            setStatus("در حال انتقال آرشیو دسکتاپ…");
+            io.submit(() -> {
+                int count = 0;
+                try {
+                    File temp = new File(getCacheDir(), "desktop-archive.sqlite3");
+                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(temp)) {
+                        if (in == null) throw new IOException("archive");
+                        byte[] chunk = new byte[32768];
+                        int n;
+                        while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
+                    }
+                    android.database.sqlite.SQLiteDatabase source = android.database.sqlite.SQLiteDatabase
+                        .openDatabase(temp.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                    count = archive.importDesktop(source);
+                    source.close();
+                } catch (Exception e) {
+                    runOnUiThread(() -> { if (!isDestroyed()) setStatus("انتقال آرشیو ممکن نشد."); });
+                    return;
+                }
+                final int total = count;
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    refreshChatList();
+                    setStatus(total > 0 ? total + " نوبت از آرشیو دسکتاپ منتقل شد." : "در آرشیو دسکتاپ نوبتی پیدا نشد.");
+                });
+            });
         } else if (request == EXPORT && !exportFile.isEmpty()) {
             final String name = exportFile;
             exportFile = "";
@@ -707,8 +813,18 @@ public final class MainActivity extends Activity {
             card.setBackground(fill(WHITE, 10));
             card.setPadding(dp(8), dp(6), dp(8), dp(6));
             ImageView picture = new ImageView(this);
-            picture.setImageResource(Documents.isImage(item.mime, item.name) ? R.drawable.ic_image : R.drawable.ic_doc);
-            card.addView(picture, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            if (Documents.isImage(item.mime, item.name)) {
+                Bitmap thumb = decodeThumbnail(item.uri);
+                if (thumb != null) {
+                    picture.setImageBitmap(thumb);
+                    picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                } else {
+                    picture.setImageResource(R.drawable.ic_image);
+                }
+            } else {
+                picture.setImageResource(R.drawable.ic_doc);
+            }
+            card.addView(picture, new LinearLayout.LayoutParams(dp(34), dp(34)));
             TextView name = label(item.name, 11.5f, false);
             name.setMaxLines(1);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -932,38 +1048,56 @@ public final class MainActivity extends Activity {
     private void addText(LinearLayout card, String raw) {
         String rest = raw == null ? "" : raw;
         while (true) {
-            int start = rest.indexOf("$$");
-            int end = start < 0 ? -1 : rest.indexOf("$$", start + 2);
-            int bracketStart = rest.indexOf("\\[");
-            int bracketEnd = bracketStart < 0 ? -1 : rest.indexOf("\\]", bracketStart + 2);
-            boolean useBracket = bracketStart >= 0 && bracketEnd > bracketStart && (start < 0 || bracketStart < start);
-            if (start < 0 || end < 0) {
-                if (!useBracket) { addPlain(card, rest); return; }
+            int displayStart = rest.indexOf("$$");
+            int displayEnd = displayStart < 0 ? -1 : rest.indexOf("$$", displayStart + 2);
+            int bracketStart = rest.indexOf(BRACKET_OPEN);
+            int bracketEnd = bracketStart < 0 ? -1 : rest.indexOf(BRACKET_CLOSE, bracketStart + 2);
+            int inlineStart = inlineMathStart(rest);
+            boolean parenInline = inlineStart >= 0 && rest.startsWith(PAREN_OPEN, inlineStart);
+            int inlineEnd = inlineStart < 0 ? -1
+                : (parenInline ? rest.indexOf(PAREN_CLOSE, inlineStart + 2) : rest.indexOf('$', inlineStart + 1));
+            boolean hasDisplay = displayStart >= 0 && displayEnd > displayStart;
+            boolean hasBracket = bracketStart >= 0 && bracketEnd > bracketStart;
+            boolean hasInline = inlineStart >= 0 && inlineEnd > inlineStart;
+            if (!hasDisplay && !hasBracket && !hasInline) { addPlain(card, rest); return; }
+            if (hasDisplay && (!hasBracket || displayStart < bracketStart) && (!hasInline || displayStart < inlineStart)) {
+                addPlain(card, rest.substring(0, displayStart));
+                addFormula(card, rest.substring(displayStart + 2, displayEnd), false);
+                rest = rest.substring(displayEnd + 2);
+                continue;
+            }
+            if (hasBracket && (!hasInline || bracketStart < inlineStart)) {
                 addPlain(card, rest.substring(0, bracketStart));
-                addFormula(card, rest.substring(bracketStart + 2, bracketEnd));
+                addFormula(card, rest.substring(bracketStart + 2, bracketEnd), false);
                 rest = rest.substring(bracketEnd + 2);
                 continue;
             }
-            if (useBracket) {
-                addPlain(card, rest.substring(0, bracketStart));
-                addFormula(card, rest.substring(bracketStart + 2, bracketEnd));
-                rest = rest.substring(bracketEnd + 2);
-                continue;
-            }
-            addPlain(card, rest.substring(0, start));
-            addFormula(card, rest.substring(start + 2, end));
-            rest = rest.substring(end + 2);
+            addPlain(card, rest.substring(0, inlineStart));
+            addFormula(card, rest.substring(inlineStart + (parenInline ? 2 : 1), inlineEnd), true);
+            rest = rest.substring(inlineEnd + (parenInline ? 2 : 1));
         }
     }
 
-    private void addFormula(LinearLayout card, String formula) {
-        TextView math = label(formula.trim(), 12, false);
-        math.setTypeface(Typeface.MONOSPACE);
-        math.setBackground(fill(0xfffbf7f0, 8));
-        math.setPadding(dp(10), dp(8), dp(10), dp(8));
-        math.setGravity(Gravity.CENTER);
-        math.setTextDirection(View.TEXT_DIRECTION_LTR);
-        card.addView(math);
+    /** Finds the start of an inline formula: either $...$ or \(...\). */
+    private static int inlineMathStart(String text) {
+        int dollar = -1;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) != '$') continue;
+            if (i > 0 && text.charAt(i - 1) == '\\') continue;
+            if (i + 1 < text.length() && Character.isDigit(text.charAt(i + 1))) continue;
+            if (i + 1 < text.length() && text.charAt(i + 1) == '$') continue;
+            if (i + 1 >= text.length()) continue;
+            dollar = i;
+            break;
+        }
+        int paren = text.indexOf(PAREN_OPEN);
+        if (dollar < 0) return paren;
+        if (paren < 0) return dollar;
+        return Math.min(dollar, paren);
+    }
+
+    private void addFormula(LinearLayout card, String formula, boolean inline) {
+        card.addView(MathView.create(this, formula.trim(), inline));
     }
 
     private void addPlain(LinearLayout card, String raw) {
@@ -1049,6 +1183,9 @@ public final class MainActivity extends Activity {
         }
         attachButton.setEnabled(!busy && GapApi.usesAttachments(model));
         attachButton.setAlpha(attachButton.isEnabled() ? 1f : .4f);
+        boolean hasContent = !input.getText().toString().trim().isEmpty() || !attachments.isEmpty();
+        sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
+        sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
     }
