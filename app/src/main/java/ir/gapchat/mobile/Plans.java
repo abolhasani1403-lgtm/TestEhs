@@ -18,8 +18,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Manages user tiers, dollar credits ($1, $2, $5, ...), per-feature flags
- * (Web Search, PDF, Image, TTS, Telegram), and HMAC-SHA256 activation codes.
+ * Manages user tiers, internal dollar credit tracking (exposed only via percentage
+ * bar to users and full USD breakdown to admin via Telegram), feature flags,
+ * and HMAC-SHA256 activation codes.
  */
 final class Plans {
     static final String FREE = "free", PLUS = "plus", PRO = "pro";
@@ -39,7 +40,6 @@ final class Plans {
     private final String salt;
     private final List<String> freeModels = new ArrayList<>();
     private final List<String> plusModels = new ArrayList<>();
-    private final int freeLimit, freeWindowHours, plusLimit, plusWindowHours, proLimit, proWindowHours;
 
     static final class Activation {
         final boolean ok;
@@ -54,7 +54,6 @@ final class Plans {
         this.context = context.getApplicationContext();
         this.prefs = this.context.getSharedPreferences("licence", Context.MODE_PRIVATE);
         String loadedSalt = "ead-2026";
-        int fLim = 15, fWin = 24, pLim = 15, pWin = 6, rLim = 30, rWin = 6;
         try (InputStream in = this.context.getAssets().open("plans.json")) {
             String raw = new String(GapApi.readLimited(in, 65536), StandardCharsets.UTF_8);
             JSONObject obj = new JSONObject(raw);
@@ -62,28 +61,12 @@ final class Plans {
             JSONObject tiers = obj.optJSONObject("tiers");
             if (tiers != null) {
                 JSONObject f = tiers.optJSONObject("free");
-                if (f != null) {
-                    fLim = f.optInt("limit", fLim);
-                    fWin = f.optInt("windowHours", fWin);
-                    fillList(f.optJSONArray("models"), freeModels);
-                }
+                if (f != null) fillList(f.optJSONArray("models"), freeModels);
                 JSONObject p = tiers.optJSONObject("plus");
-                if (p != null) {
-                    pLim = p.optInt("limit", pLim);
-                    pWin = p.optInt("windowHours", pWin);
-                    fillList(p.optJSONArray("models"), plusModels);
-                }
-                JSONObject r = tiers.optJSONObject("pro");
-                if (r != null) {
-                    rLim = r.optInt("limit", rLim);
-                    rWin = r.optInt("windowHours", rWin);
-                }
+                if (p != null) fillList(p.optJSONArray("models"), plusModels);
             }
         } catch (Exception ignored) { }
         this.salt = loadedSalt;
-        this.freeLimit = fLim; this.freeWindowHours = fWin;
-        this.plusLimit = pLim; this.plusWindowHours = pWin;
-        this.proLimit = rLim; this.proWindowHours = rWin;
 
         if (!prefs.contains("credit_total")) {
             prefs.edit().putFloat("credit_total", 1.00f).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
@@ -112,16 +95,19 @@ final class Plans {
     double usedUsd() { return Math.max(0.0, prefs.getFloat("credit_used", 0f)); }
     double remainingUsd() { return Math.max(0.0, totalUsd() - usedUsd()); }
 
+    /** Returns remaining credit as 0..100 integer percentage for graphical bar display. */
+    int remainingPercent() {
+        double total = totalUsd();
+        if (total <= 0.0001) return 0;
+        int pct = (int) Math.round((remainingUsd() / total) * 100.0);
+        return Math.max(0, Math.min(100, pct));
+    }
+
     int featuresMask() { return prefs.getInt("features", FEAT_ALL); }
     boolean hasFeature(int flag) { return (featuresMask() & flag) != 0; }
 
     void setRemoteCredit(double totalUsd) {
         prefs.edit().putFloat("credit_total", (float) Math.max(0.0, totalUsd)).putFloat("credit_used", 0f).apply();
-    }
-
-    void addRemoteCredit(double addUsd) {
-        double next = totalUsd() + Math.max(0.0, addUsd);
-        prefs.edit().putFloat("credit_total", (float) next).apply();
     }
 
     void setRemoteFeatures(int mask) {
@@ -136,48 +122,8 @@ final class Plans {
         return cost;
     }
 
-    int limit() {
-        String t = tier();
-        return PRO.equals(t) ? proLimit : PLUS.equals(t) ? plusLimit : freeLimit;
-    }
-
-    int windowHours() {
-        String t = tier();
-        return PRO.equals(t) ? proWindowHours : PLUS.equals(t) ? plusWindowHours : freeWindowHours;
-    }
-
-    int remaining() {
-        cleanWindow();
-        String raw = prefs.getString("stamps", "");
-        int count = raw.isEmpty() ? 0 : raw.split(",").length;
-        return Math.max(0, limit() - count);
-    }
-
     boolean consume() {
-        if (remainingUsd() <= 0.0001) return false;
-        if (remaining() <= 0) return false;
-        long now = System.currentTimeMillis();
-        String raw = prefs.getString("stamps", "");
-        String next = raw.isEmpty() ? String.valueOf(now) : raw + "," + now;
-        prefs.edit().putString("stamps", next).apply();
-        return true;
-    }
-
-    private void cleanWindow() {
-        long cutoff = System.currentTimeMillis() - windowHours() * 3600_000L;
-        String raw = prefs.getString("stamps", "");
-        if (raw.isEmpty()) return;
-        StringBuilder kept = new StringBuilder();
-        for (String part : raw.split(",")) {
-            try {
-                long ts = Long.parseLong(part);
-                if (ts >= cutoff) {
-                    if (kept.length() > 0) kept.append(',');
-                    kept.append(ts);
-                }
-            } catch (NumberFormatException ignored) { }
-        }
-        prefs.edit().putString("stamps", kept.toString()).apply();
+        return remainingUsd() > 0.0001;
     }
 
     boolean canUse(String model) {
@@ -209,11 +155,6 @@ final class Plans {
         }
     }
 
-    /**
-     * Supports:
-     * 1) Legacy 15-char codes: PROxxxxxxSSSSSS / PLS... / FRE...
-     * 2) Credit+Feature codes: EAD2-<P|L|F>-<CENTS>-<MASK_HEX>-<SERIAL6>-<SIG6>
-     */
     Activation activate(String raw) {
         String code = raw == null ? "" : raw.trim();
         if (code.startsWith("EAD2-")) {
@@ -235,12 +176,12 @@ final class Plans {
         setTier(tier);
         double defaultCredit = PRO.equals(tier) ? 5.0 : PLUS.equals(tier) ? 2.0 : 1.0;
         prefs.edit().putFloat("credit_total", (float) defaultCredit).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
-        return new Activation(true, tier, "سطح " + labelOf(tier) + " با اعتبار $" + String.format(Locale.US, "%.2f", defaultCredit) + " فعال شد.");
+        return new Activation(true, tier, "سطح " + labelOf(tier) + " فعال شد.");
     }
 
     private Activation activateV2(String code) {
         String[] parts = code.split("-");
-        if (parts.length != 6) return new Activation(false, null, "فرمت کد EAD2 نامعتبر است.");
+        if (parts.length != 6) return new Activation(false, null, "فرمت کد نامعتبر است.");
         String tCode = parts[1].toUpperCase(Locale.ROOT);
         String tier = "P".equals(tCode) ? PRO : "L".equals(tCode) ? PLUS : "F".equals(tCode) ? FREE : null;
         if (tier == null) return new Activation(false, null, "سطح داخل کد شناخته نشد.");
@@ -250,7 +191,7 @@ final class Plans {
             cents = Integer.parseInt(parts[2]);
             mask = Integer.parseInt(parts[3], 16);
         } catch (NumberFormatException e) {
-            return new Activation(false, null, "مقدار اعتبار یا دسترسی نامعتبر است.");
+            return new Activation(false, null, "کد نامعتبر است.");
         }
         String serial = parts[4];
         String sig = parts[5];
@@ -267,8 +208,7 @@ final class Plans {
             .putFloat("credit_used", 0f)
             .putInt("features", mask)
             .apply();
-        return new Activation(true, tier,
-            "سطح " + labelOf(tier) + " با اعتبار $" + String.format(Locale.US, "%.2f", creditUsd) + " فعال شد.");
+        return new Activation(true, tier, "سطح " + labelOf(tier) + " فعال شد.");
     }
 
     private void markUsed(String code) {

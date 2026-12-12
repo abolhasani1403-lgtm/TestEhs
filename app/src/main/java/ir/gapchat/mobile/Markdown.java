@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 
 /**
  * Small Markdown to HTML converter for transcript bubbles: headings, bold,
- * italics, inline and fenced code, quotes, links and images.
+ * italics, inline and fenced code, quotes, clickable links (Markdown & bare URLs), and images.
  */
 final class Markdown {
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.{1,140}?)\\s*#*\\s*$");
@@ -15,6 +15,7 @@ final class Markdown {
     private static final Pattern ITALIC = Pattern.compile("(?<![*\\w])\\*([^*\\n]+)\\*");
     private static final Pattern IMAGE = Pattern.compile("!\\[[^\\]\\n]*\\]\\((<?(?:https?://|data:image/)[^\\s)>]+>?(?:\\s+\"[^\"\\n]*\")?)\\)");
     private static final Pattern LINK = Pattern.compile("(?<!!)\\[([^\\]\\n]+)\\]\\((https?://[^\\s)]+)\\)");
+    private static final Pattern BARE_URL = Pattern.compile("(?<!href=\")(?<!src=\")(https?://[^\\s<>\")\\]]+)");
 
     static String toHtml(String source) {
         if (source == null || source.isEmpty()) return "";
@@ -53,7 +54,8 @@ final class Markdown {
         }
         String html = out.toString();
         html = IMAGE.matcher(html).replaceAll("<img src=\"$1\" style=\"max-width:100%;border-radius:8px\" />");
-        html = LINK.matcher(html).replaceAll("<a href=\"$2\" style=\"color:#245944\">$1</a>");
+        html = LINK.matcher(html).replaceAll("<a href=\"$2\" style=\"color:#1f5c48\">$1</a>");
+        html = BARE_URL.matcher(html).replaceAll("<a href=\"$1\" style=\"color:#1f5c48\">$1</a>");
         html = BOLD.matcher(html).replaceAll("<b>$1</b>");
         html = ITALIC.matcher(html).replaceAll("<i>$1</i>");
         html = INLINE_CODE.matcher(html).replaceAll("<code style=\"background:#f1f3f2;padding:1px 4px;border-radius:4px\">$1</code>");

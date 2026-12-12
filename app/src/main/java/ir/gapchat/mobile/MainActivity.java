@@ -10,16 +10,21 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.method.LinkMovementMethod;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -38,8 +43,9 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /**
- * GapGPT for Android with credit/feature licensing, smart web search,
- * cost calculation, PDF export, Telegram bot sync/sharing, LaTeX, and smooth charts.
+ * GapGPT for Android: auto-clearing status, graphical credit percentage bar
+ * (no USD numbers shown to users), left-sliding drawer, persistent cross-chat
+ * memory, clickable links, smart web search, PDF export, and Telegram sync.
  */
 public final class MainActivity extends Activity {
     private static final int PICK = 41, EXPORT = 42, IMPORT = 43, EXPORT_PDF = 44;
@@ -65,7 +71,8 @@ public final class MainActivity extends Activity {
     private View drawerOverlay;
     private LinearLayout main, drawer, transcript, attachStrip, composer;
     private LinearLayout chatList;
-    private TextView brand, modelLabel, status, planLabel, planUsage, webSearchButton;
+    private TextView brand, modelLabel, status, planLabel, webSearchButton;
+    private ProgressBar creditBar;
     private EditText input;
     private ImageButton sendButton, attachButton;
     private ScrollView scroll;
@@ -84,6 +91,13 @@ public final class MainActivity extends Activity {
     private String playing = "";
     private File pendingPdfFile;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable clearStatusTask = () -> {
+        if (status != null) {
+            status.setText("");
+            status.setVisibility(View.GONE);
+        }
+    };
 
     private static final class Attachment {
         final Uri uri; final String name, mime;
@@ -114,6 +128,7 @@ public final class MainActivity extends Activity {
             }
         }
         SharedPreferences prefs = getSharedPreferences("interface", MODE_PRIVATE);
+        if (!prefs.contains("recall")) prefs.edit().putBoolean("recall", true).apply();
         webSearch = prefs.getBoolean("web_search", false);
         String savedModel = prefs.getString("model", "");
         List<String> active = models.active();
@@ -297,6 +312,7 @@ public final class MainActivity extends Activity {
         status = label("", 12, false);
         status.setTextColor(MUTED);
         status.setPadding(dp(14), dp(4), dp(14), dp(4));
+        status.setVisibility(View.GONE);
         main.addView(status);
 
         attachStrip = row();
@@ -330,7 +346,7 @@ public final class MainActivity extends Activity {
             webSearch = !webSearch;
             getSharedPreferences("interface", MODE_PRIVATE).edit().putBoolean("web_search", webSearch).apply();
             updateWebSearchButton();
-            setStatus(webSearch ? "جستجوی وب روشن شد (در نیاز خودکار هم فعال است)." : "حالت هوشمند جستجوی وب فعال است.");
+            setStatus(webSearch ? "جستجوی وب روشن شد." : "حالت هوشمند جستجوی وب فعال است.");
         });
         LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(-2, -2);
         webParams.setMarginStart(dp(5));
@@ -412,25 +428,36 @@ public final class MainActivity extends Activity {
         drawerHead.setOnClickListener(v -> closeDrawer());
         drawer.addView(drawerHead);
 
+        // Plan name + graphical remaining bar (no dollar amounts or request counts)
         LinearLayout planRow = column();
         planRow.setBackground(fill(0xffeaf2ee, 10));
-        planRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        planLabel = label("سطح: " + plans.label(), 12.5f, true);
+        planRow.setPadding(dp(10), dp(8), dp(10), dp(10));
+        planLabel = label("طرح: " + plans.label(), 12.5f, true);
         planLabel.setTextColor(TEAL);
         planRow.addView(planLabel);
-        planUsage = label("", 11f, false);
-        planUsage.setTextColor(MUTED);
-        planRow.addView(planUsage);
+
+        creditBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        creditBar.setMax(100);
+        GradientDrawable track = fill(0xffd2e0d9, 6);
+        GradientDrawable fillBar = fill(TEAL, 6);
+        ClipDrawable clip = new ClipDrawable(fillBar, Gravity.START, ClipDrawable.HORIZONTAL);
+        LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[]{track, clip});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.progress);
+        creditBar.setProgressDrawable(layers);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, dp(8));
+        barLp.topMargin = dp(6);
+        planRow.addView(creditBar, barLp);
         drawer.addView(planRow, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout recallRow = row();
         recallRow.setBackground(fill(0xffedf3ef, 9));
         recallRow.setPadding(dp(10), dp(6), dp(10), dp(6));
-        TextView recallLabel = label("استفاده از چت‌های دیگر", 12.5f, false);
+        TextView recallLabel = label("حافظه و تداوم چت‌ها", 12.5f, false);
         recallLabel.setTextColor(0xff374b42);
         recallRow.addView(recallLabel, new LinearLayout.LayoutParams(0, -2, 1));
         Switch toggle = new Switch(this);
-        toggle.setChecked(getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", false));
+        toggle.setChecked(getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", true));
         toggle.setOnCheckedChangeListener((view, checked) -> getSharedPreferences("interface", MODE_PRIVATE).edit().putBoolean("recall", checked).apply());
         recallRow.addView(toggle);
         LinearLayout.LayoutParams recallLp = new LinearLayout.LayoutParams(-1, -2);
@@ -455,7 +482,7 @@ public final class MainActivity extends Activity {
         hint.setTextColor(MUTED);
         drawer.addView(hint);
         refreshChatList();
-        drawer.setTranslationX(getResources().getDisplayMetrics().widthPixels);
+        drawer.setTranslationX(-getResources().getDisplayMetrics().widthPixels);
     }
 
     private void openDrawer() {
@@ -467,7 +494,7 @@ public final class MainActivity extends Activity {
 
     private void closeDrawer() {
         drawerOverlay.setVisibility(View.GONE);
-        drawer.animate().translationX(getResources().getDisplayMetrics().widthPixels).setDuration(180).start();
+        drawer.animate().translationX(-getResources().getDisplayMetrics().widthPixels).setDuration(180).start();
     }
 
     private void telegramDialog() {
@@ -489,7 +516,7 @@ public final class MainActivity extends Activity {
         chatField.setText(TelegramBridge.adminChatId(this));
         panel.addView(chatField);
 
-        TextView note = label("با ذخیره این بخش، ارسال به تلگرام و دریافت دستورات /SETKEY، /SETCREDIT، /SETFEATURES و /REPORT فعال می‌شود.", 11f, false);
+        TextView note = label("برای ذخیره دائمی حتی پس از حذف برنامه، این مقادیر را در GitHub Secrets قرار دهید.", 11f, false);
         note.setTextColor(MUTED);
         panel.addView(note);
 
@@ -546,7 +573,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout keyRow = row();
         keyRow.addView(label(vault.hasMain() || !key.isEmpty()
-            ? "کلید API ذخیره شده است و همهٔ مدل‌ها از آن استفاده می‌کنند."
+            ? "کلید API ذخیره شده است."
             : "هنوز کلیدی ذخیره نشده است.", 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
         keyRow.addView(button("کلید", false, v -> keyDialog()));
         panel.addView(keyRow);
@@ -704,7 +731,7 @@ public final class MainActivity extends Activity {
         LinearLayout panel = column();
         panel.setPadding(dp(18), dp(8), dp(18), dp(8));
         TextView intro = label(message.isEmpty()
-            ? "کد فعال‌سازی دریافتی (پرو، پلاس یا کد اعتبار دلاری EAD2) را وارد کنید."
+            ? "کد فعال‌سازی دریافتی را وارد کنید."
             : message, 12.5f, false);
         panel.addView(intro);
         LinearLayout deviceRow = row();
@@ -727,7 +754,7 @@ public final class MainActivity extends Activity {
         TextView feedback = label("", 12, false);
         feedback.setTextColor(MUTED);
         panel.addView(feedback);
-        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی و اعتبار").setView(panel)
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی طرح").setView(panel)
             .setNegativeButton("بستن", null).setPositiveButton("فعال کن", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -742,7 +769,7 @@ public final class MainActivity extends Activity {
             refreshChatList();
             setStatus(result.message);
             io.submit(() -> TelegramBridge.sendText(this,
-                String.format(Locale.US, "فعال‌سازی جدید\nدستگاه: %s\nسطح: %s\nاعتبار: $%.2f",
+                String.format(Locale.US, "فعال‌سازی جدید\nدستگاه: %s\nطرح: %s\nاعتبار: $%.2f",
                     plans.deviceCode(), plans.label(), plans.totalUsd())));
         });
     }
@@ -988,9 +1015,8 @@ public final class MainActivity extends Activity {
         if (call != null) return;
         if (key.isEmpty()) { keyDialog(); return; }
         if (model.isEmpty()) { showModels(); return; }
-        if (!plans.canUse(model)) { activateDialog("این مدل یا قابلیت در کد فعال‌سازی شما مجاز نیست."); return; }
-        if (plans.remainingUsd() <= 0.0001) { activateDialog("اعتبار دلاری شما به پایان رسیده است."); return; }
-        if (!plans.consume()) { activateDialog("سقف درخواست دورهٔ فعلی پر شده است."); return; }
+        if (!plans.canUse(model)) { activateDialog("این مدل یا قابلیت در طرح شما مجاز نیست."); return; }
+        if (!plans.consume()) { activateDialog("اعتبار طرح شما به پایان رسیده است."); return; }
 
         String prompt = input.getText().toString().trim();
         final List<Attachment> files = new ArrayList<>(attachments);
@@ -1010,7 +1036,7 @@ public final class MainActivity extends Activity {
         refreshAttachments();
         archive.clearDraft(chat);
         render(finalPrompt, attachmentNames);
-        setStatus("در حال پاسخ دادن…");
+        setStatus("در حال پاسخ دادن…", true);
         final GapApi.Call current = new GapApi.Call();
         call = current;
         controls();
@@ -1031,15 +1057,15 @@ public final class MainActivity extends Activity {
                     }
                 }
                 if (shouldSearch && GapApi.usesAttachments(usedModel)) {
-                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال جستجوی هوشمند در وب…"); });
+                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال جستجوی هوشمند در وب…", true); });
                     String webResults = WebSearch.search(finalPrompt);
                     if (!webResults.isEmpty()) parts.add(GapApi.Part.text(webResults));
-                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال پاسخ دادن…"); });
+                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال پاسخ دادن…", true); });
                 }
-                boolean recall = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", false);
-                List<JSONObject> context = archive.context(chat, finalPrompt, recall, 72000);
+                boolean recall = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", true);
+                List<JSONObject> context = archive.context(chat, finalPrompt, recall, 200000);
                 GapApi.Reply reply = current.send(usedModel, finalPrompt, context, parts, key);
-                double costUsd = plans.recordUsage(usedModel, reply.promptTokens, reply.completionTokens);
+                plans.recordUsage(usedModel, reply.promptTokens, reply.completionTokens);
 
                 StringBuilder answer = new StringBuilder(reply.text);
                 for (String source : reply.sources) {
@@ -1074,8 +1100,7 @@ public final class MainActivity extends Activity {
                     controls();
                     render(null, "");
                     refreshChatList();
-                    String costMsg = String.format(Locale.US, "هزینه: $%.4f  |  باقی‌مانده: $%.3f", costUsd, plans.remainingUsd());
-                    setStatus(truncated ? "پاسخ ناقص است. " + costMsg : costMsg);
+                    setStatus(truncated ? "پاسخ ناقص است؛ ادامه از سرویس دریافت نشد." : "");
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -1139,7 +1164,7 @@ public final class MainActivity extends Activity {
     private void render(String pendingPrompt, String pendingAttachment) {
         transcript.removeAllViews();
         List<Archive.Turn> turns;
-        try { turns = archive.turns(chat, 40); }
+        try { turns = archive.turns(chat, 60); }
         catch (Throwable t) { turns = new ArrayList<>(); android.util.Log.w("GapGPT", "history unavailable", t); }
         if (turns.isEmpty() && pendingPrompt == null) {
             LinearLayout hero = column();
@@ -1160,13 +1185,24 @@ public final class MainActivity extends Activity {
             bubble("شما", turn.prompt, true, "", "", turn.attachment);
             bubble("پاسخ", turn.text, false, turn.file, turn.mime, "");
         }
+        View focusAnchor = null;
         if (pendingPrompt != null) {
-            bubble("شما", pendingPrompt, true, "", "", pendingAttachment == null ? "" : pendingAttachment);
+            focusAnchor = bubble("شما", pendingPrompt, true, "", "", pendingAttachment == null ? "" : pendingAttachment);
+            View spacer = new View(this);
+            int minSpacer = Math.max(dp(120), scroll.getHeight() / 2);
+            transcript.addView(spacer, new LinearLayout.LayoutParams(-1, minSpacer));
         }
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        final View target = focusAnchor;
+        scroll.post(() -> {
+            if (target != null) {
+                scroll.smoothScrollTo(0, Math.max(0, target.getTop() - dp(8)));
+            } else {
+                scroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
     }
 
-    private void bubble(String from, String text, boolean user, String file, String mime, String attachments) {
+    private LinearLayout bubble(String from, String text, boolean user, String file, String mime, String attachments) {
         LinearLayout card = column();
         card.setBackground(user ? outlined(USER, 18, USER_BORDER) : outlined(WHITE, 18, CARD_BORDER));
         card.setPadding(dp(13), dp(10), dp(13), dp(11));
@@ -1200,6 +1236,7 @@ public final class MainActivity extends Activity {
         }
         if (text != null && !text.isEmpty()) addRich(card, text);
         if (file != null && !file.isEmpty()) addMedia(card, file, mime == null ? "" : mime);
+        return card;
     }
 
     private TextView pillAction(String title, View.OnClickListener click) {
@@ -1212,7 +1249,7 @@ public final class MainActivity extends Activity {
     }
 
     private void exportReplyPdf(String text) {
-        setStatus("در حال ساخت فایل PDF…");
+        setStatus("در حال ساخت فایل PDF…", true);
         io.submit(() -> {
             try {
                 File pdf = PdfExporter.exportReply(this, archive.folder, "گزارش EAD", text, regular);
@@ -1234,7 +1271,7 @@ public final class MainActivity extends Activity {
 
     private void shareToTelegram(String text, String mediaFile) {
         if (TelegramBridge.isConfigured(this)) {
-            setStatus("در حال ارسال به ربات تلگرام…");
+            setStatus("در حال ارسال به ربات تلگرام…", true);
             io.submit(() -> {
                 boolean ok = (mediaFile != null && !mediaFile.isEmpty())
                     ? TelegramBridge.sendDocument(this, new File(archive.folder, mediaFile), text)
@@ -1372,10 +1409,13 @@ public final class MainActivity extends Activity {
         view.setTypeface(regular);
         view.setTextSize(14.5f);
         view.setTextColor(INK);
+        view.setLinkTextColor(TEAL);
         view.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         view.setGravity(Gravity.START);
         view.setLineSpacing(0, 1.3f);
         view.setTextIsSelectable(true);
+        view.setLinksClickable(true);
+        view.setMovementMethod(LinkMovementMethod.getInstance());
         view.setText(Html.fromHtml(Markdown.toHtml(raw), Html.FROM_HTML_MODE_LEGACY));
         card.addView(view);
     }
@@ -1449,17 +1489,27 @@ public final class MainActivity extends Activity {
         sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
         sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
         if (planLabel != null) {
-            planLabel.setText(String.format(Locale.US, "سطح: %s  ·  اعتبار: $%.2f", plans.label(), plans.remainingUsd()));
-            planUsage.setText(String.format(Locale.US, "مصرف: $%.3f از $%.2f  |  %d درخواست (%d ساعته)",
-                plans.usedUsd(), plans.totalUsd(), plans.remaining(), plans.windowHours()));
+            planLabel.setText("طرح: " + plans.label());
+        }
+        if (creditBar != null) {
+            creditBar.setProgress(plans.remainingPercent());
         }
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
     }
 
     private void setStatus(String message) {
+        setStatus(message, false);
+    }
+
+    private void setStatus(String message, boolean persistent) {
+        uiHandler.removeCallbacks(clearStatusTask);
         status.setText(message == null ? "" : message);
-        status.setVisibility(message == null || message.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean visible = message != null && !message.isEmpty();
+        status.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible && !persistent) {
+            uiHandler.postDelayed(clearStatusTask, 3500);
+        }
     }
 
     private void newChat() {
@@ -1479,6 +1529,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() { super.onStop(); stopPlayer(); }
 
     @Override protected void onDestroy() {
+        uiHandler.removeCallbacks(clearStatusTask);
         if (pending != null) pending.cancel(true);
         if (call != null) { GapApi.Call previous = call; call = null; new Thread(previous::cancel, "gapgpt-close").start(); }
         io.shutdownNow();

@@ -16,10 +16,8 @@ import java.util.Locale;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Telegram Bot integration for:
- * 1) Sending text replies or PDF/image/audio files to Telegram
- * 2) Receiving admin commands (/REPORT, /SETKEY, /SETCREDIT, /SETFEATURES)
- *    targeted at a specific deviceCode or ALL users.
+ * Telegram Bot integration with automatic fallback to assets/telegram.json
+ * (baked at build time via GitHub Secrets so settings survive uninstall/reinstall).
  */
 final class TelegramBridge {
     interface CommandHandler {
@@ -28,16 +26,37 @@ final class TelegramBridge {
 
     private TelegramBridge() { }
 
+    private static JSONObject bundledAsset(Context ctx) {
+        try (InputStream in = ctx.getAssets().open("telegram.json")) {
+            String raw = new String(GapApi.readLimited(in, 4096), StandardCharsets.UTF_8);
+            return new JSONObject(raw);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static String botToken(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
         String saved = p.getString("bot_token", "");
-        return saved.isEmpty() ? AdminConfig.TELEGRAM_BOT_TOKEN : saved;
+        if (!saved.isEmpty()) return saved;
+        JSONObject asset = bundledAsset(ctx);
+        if (asset != null) {
+            String tok = asset.optString("bot_token", "").trim();
+            if (!tok.isEmpty()) return tok;
+        }
+        return AdminConfig.TELEGRAM_BOT_TOKEN;
     }
 
     static String adminChatId(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
         String saved = p.getString("chat_id", "");
-        return saved.isEmpty() ? AdminConfig.TELEGRAM_ADMIN_CHAT_ID : saved;
+        if (!saved.isEmpty()) return saved;
+        JSONObject asset = bundledAsset(ctx);
+        if (asset != null) {
+            String id = asset.optString("chat_id", "").trim();
+            if (!id.isEmpty()) return id;
+        }
+        return AdminConfig.TELEGRAM_ADMIN_CHAT_ID;
     }
 
     static void saveSettings(Context ctx, String token, String chatId) {
@@ -119,7 +138,6 @@ final class TelegramBridge {
         out.write((value + "\r\n").getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Polls recent bot updates for admin commands targeting ALL or this deviceCode. */
     static void pollCommands(Context ctx, Plans plans, CommandHandler handler) {
         String token = botToken(ctx);
         String adminId = adminChatId(ctx);
@@ -164,8 +182,8 @@ final class TelegramBridge {
                     String target = tokens[1];
                     if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
                         String report = String.format(Locale.US,
-                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f\nدسترسی‌ها: 0x%X",
-                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.featuresMask());
+                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%d%%)\nدسترسی‌ها: 0x%X",
+                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercent(), plans.featuresMask());
                         sendText(ctx, report);
                     }
                 } else if ("/SETKEY".equals(cmd) && tokens.length >= 3) {
