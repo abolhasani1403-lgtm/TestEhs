@@ -41,19 +41,26 @@ final class AdminConfig {
         PRICING_PER_1M.put("claude-3-7-sonnet", new double[]{3.00, 15.00});
     }
 
+    static final double COST_MARKUP = 1.25; // +25% billed usage over actual token cost
+
     static double estimateCostUsd(String model, int promptTokens, int completionTokens, String kind) {
-        if ("image".equals(kind)) return 0.04;
-        if ("audio".equals(kind)) return 0.015;
-        String key = model == null ? "" : model.toLowerCase(Locale.ROOT);
-        double[] rate = PRICING_PER_1M.get(key);
-        if (rate == null) {
-            for (Map.Entry<String, double[]> entry : PRICING_PER_1M.entrySet()) {
-                if (key.contains(entry.getKey())) { rate = entry.getValue(); break; }
+        double base;
+        if ("image".equals(kind)) {
+            base = 0.04;
+        } else if ("audio".equals(kind)) {
+            base = 0.015;
+        } else {
+            String key = model == null ? "" : model.toLowerCase(Locale.ROOT);
+            double[] rate = PRICING_PER_1M.get(key);
+            if (rate == null) {
+                for (Map.Entry<String, double[]> entry : PRICING_PER_1M.entrySet()) {
+                    if (key.contains(entry.getKey())) { rate = entry.getValue(); break; }
+                }
             }
+            if (rate == null) rate = new double[]{0.80, 3.20};
+            base = (promptTokens * rate[0] + completionTokens * rate[1]) / 1_000_000.0;
         }
-        if (rate == null) rate = new double[]{0.80, 3.20};
-        double cost = (promptTokens * rate[0] + completionTokens * rate[1]) / 1_000_000.0;
-        return Math.max(0.0001, cost);
+        return Math.max(0.0001, base * COST_MARKUP);
     }
 
     private static final String[] LIVE_KEYWORDS = {

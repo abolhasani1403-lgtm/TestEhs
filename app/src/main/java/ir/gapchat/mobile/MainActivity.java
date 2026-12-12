@@ -1528,7 +1528,7 @@ public final class MainActivity extends Activity {
             if (pctExact >= 99.95) pctText = "100%";
             else if (pctExact <= 0.05) pctText = "0%";
             else pctText = String.format(Locale.US, "%.1f%%", pctExact);
-            creditPercentLabel.setText("باقی‌مانده: " + pctText);
+            creditPercentLabel.setText(String.format(Locale.US, "باقی‌مانده: $%.3f (%s)", plans.remainingUsd(), pctText));
             creditPercentLabel.setTextColor(pctExact < 5 ? 0xffdc2626 : pctExact < 20 ? 0xffd97706 : TEAL);
         }
         if (creditFill != null && creditEmpty != null) {
