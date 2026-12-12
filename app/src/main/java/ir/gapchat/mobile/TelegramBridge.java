@@ -37,7 +37,7 @@ final class TelegramBridge {
 
     static String botToken(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
-        String saved = p.getString("bot_token", "");
+        String saved = p.getString("bot_token", "").trim();
         if (!saved.isEmpty()) return saved;
         JSONObject asset = bundledAsset(ctx);
         if (asset != null) {
@@ -49,7 +49,7 @@ final class TelegramBridge {
 
     static String adminChatId(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
-        String saved = p.getString("chat_id", "");
+        String saved = p.getString("chat_id", "").trim();
         if (!saved.isEmpty()) return saved;
         JSONObject asset = bundledAsset(ctx);
         if (asset != null) {
@@ -70,10 +70,55 @@ final class TelegramBridge {
         return !botToken(ctx).isEmpty() && !adminChatId(ctx).isEmpty();
     }
 
+    /** Verifies bot token via getMe and sends a test message to adminChatId. Returns "OK:@username" or error text. */
+    static String testConnection(Context ctx) {
+        String token = botToken(ctx);
+        String chatId = adminChatId(ctx);
+        if (token.isEmpty()) return "توکن ربات وارد نشده است.";
+        if (chatId.isEmpty()) return "شناسه چت (Chat ID) وارد نشده است.";
+        HttpsURLConnection conn = null;
+        try {
+            URL meUrl = new URL("https://api.telegram.org/bot" + token + "/getMe");
+            conn = (HttpsURLConnection) meUrl.openConnection();
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(10_000);
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            conn.disconnect();
+            conn = null;
+            if (code < 200 || code >= 300) {
+                return "خطا در توکن ربات (" + code + "): " + extractDescription(body);
+            }
+            JSONObject me = new JSONObject(body).optJSONObject("result");
+            String botUser = me != null ? ("@" + me.optString("username", "bot")) : "bot";
+
+            String device = new Plans(ctx).deviceCode();
+            String[] sendRes = sendTextDetailed(token, chatId,
+                "اتصال دستگاه " + device + " به ربات " + botUser + " برقرار شد.\n"
+                + "دستورهای قابل استفاده:\n"
+                + "/REPORT ALL\n"
+                + "/SETKEY ALL <key>\n"
+                + "/SETCREDIT " + device + " 5.0\n"
+                + "/SETFEATURES " + device + " ALL");
+            if (!"OK".equals(sendRes[0])) {
+                return "ربات (" + botUser + ") معتبر است، اما ارسال به چت ناموفق بود (" + sendRes[0] + "): " + sendRes[1];
+            }
+            return "OK:" + botUser;
+        } catch (Exception e) {
+            return "عدم دسترسی به api.telegram.org (فیلترشکن یا اینترنت را بررسی کنید): " + e.getMessage();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     static boolean sendText(Context ctx, String text) {
         String token = botToken(ctx);
         String chatId = adminChatId(ctx);
         if (token.isEmpty() || chatId.isEmpty() || text == null || text.isEmpty()) return false;
+        return "OK".equals(sendTextDetailed(token, chatId, text)[0]);
+    }
+
+    private static String[] sendTextDetailed(String token, String chatId, String text) {
         HttpsURLConnection conn = null;
         try {
             String trimmed = text.length() > 3900 ? text.substring(0, 3900) + "\n…" : text;
@@ -89,9 +134,12 @@ final class TelegramBridge {
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(body.getBytes(StandardCharsets.UTF_8));
             }
-            return conn.getResponseCode() >= 200 && conn.getResponseCode() < 300;
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code >= 200 && code < 300) return new String[]{"OK", ""};
+            return new String[]{String.valueOf(code), extractDescription(resp)};
         } catch (Exception e) {
-            return false;
+            return new String[]{"ERR", String.valueOf(e.getMessage())};
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -142,24 +190,19 @@ final class TelegramBridge {
         String token = botToken(ctx);
         String adminId = adminChatId(ctx);
         if (token.isEmpty() || adminId.isEmpty()) return;
+        SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
+        long lastId = p.getLong("last_update_id", 0);
         HttpsURLConnection conn = null;
         try {
-            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?limit=25");
+            String query = "limit=25" + (lastId > 0 ? "&offset=" + (lastId + 1) : "");
+            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?" + query);
             conn = (HttpsURLConnection) url.openConnection();
             conn.setConnectTimeout(10_000);
             conn.setReadTimeout(10_000);
             if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return;
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            try (InputStream in = conn.getInputStream()) {
-                byte[] chunk = new byte[8192];
-                int n;
-                while ((n = in.read(chunk)) != -1) buf.write(chunk, 0, n);
-            }
-            JSONObject json = new JSONObject(buf.toString("UTF-8"));
+            JSONObject json = new JSONObject(readStream(conn.getInputStream()));
             JSONArray updates = json.optJSONArray("result");
             if (updates == null) return;
-            SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
-            long lastId = p.getLong("last_update_id", 0);
             long maxSeen = lastId;
             String myDevice = plans.deviceCode();
 
@@ -172,18 +215,27 @@ final class TelegramBridge {
                 JSONObject msg = upd.optJSONObject("message");
                 if (msg == null) continue;
                 JSONObject chat = msg.optJSONObject("chat");
-                if (chat == null || !String.valueOf(chat.optLong("id")).equals(adminId)) continue;
+                JSONObject from = msg.optJSONObject("from");
+                String chatStr = chat == null ? "" : String.valueOf(chat.optLong("id"));
+                String fromStr = from == null ? "" : String.valueOf(from.optLong("id"));
+                if (!adminId.equals(chatStr) && !adminId.equals(fromStr)) continue;
                 String text = msg.optString("text", "").trim();
                 if (text.isEmpty()) continue;
 
                 String[] tokens = text.split("\\s+");
                 String cmd = tokens[0].toUpperCase(Locale.ROOT);
-                if ("/REPORT".equals(cmd) && tokens.length >= 2) {
-                    String target = tokens[1];
+                int at = cmd.indexOf('@');
+                if (at > 0) cmd = cmd.substring(0, at);
+
+                if ("/START".equals(cmd) || "/HELP".equals(cmd)) {
+                    sendText(ctx, "دستگاه متصل: " + myDevice + " (" + plans.label() + ")\n"
+                        + "دستورها:\n/REPORT ALL\n/SETKEY ALL <key>\n/SETCREDIT " + myDevice + " 5.0\n/SETFEATURES " + myDevice + " ALL");
+                } else if ("/REPORT".equals(cmd) || "/STATUS".equals(cmd)) {
+                    String target = tokens.length >= 2 ? tokens[1] : "ALL";
                     if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
                         String report = String.format(Locale.US,
-                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%d%%)\nدسترسی‌ها: 0x%X",
-                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercent(), plans.featuresMask());
+                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%.1f%%)\nدسترسی‌ها: 0x%X",
+                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercentExact(), plans.featuresMask());
                         sendText(ctx, report);
                     }
                 } else if ("/SETKEY".equals(cmd) && tokens.length >= 3) {
@@ -218,7 +270,28 @@ final class TelegramBridge {
         }
     }
 
+    private static String readStream(InputStream in) {
+        if (in == null) return "";
+        try (InputStream s = in; ByteArrayOutputStream buf = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            int n;
+            while ((n = s.read(chunk)) != -1) buf.write(chunk, 0, n);
+            return buf.toString("UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String extractDescription(String jsonBody) {
+        try {
+            return new JSONObject(jsonBody).optString("description", jsonBody);
+        } catch (Exception e) {
+            return jsonBody == null ? "" : jsonBody;
+        }
+    }
+
     private static int parseFeatureMask(String spec) {
+        if ("ALL".equalsIgnoreCase(spec)) return Plans.FEAT_ALL;
         try { return Integer.parseInt(spec, 16); } catch (NumberFormatException ignored) { }
         String u = spec.toUpperCase(Locale.ROOT);
         int mask = 0;

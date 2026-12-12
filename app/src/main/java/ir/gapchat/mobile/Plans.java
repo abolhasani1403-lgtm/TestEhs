@@ -95,12 +95,19 @@ final class Plans {
     double usedUsd() { return Math.max(0.0, prefs.getFloat("credit_used", 0f)); }
     double remainingUsd() { return Math.max(0.0, totalUsd() - usedUsd()); }
 
+    /** Returns exact remaining credit percentage (0.0..100.0). */
+    double remainingPercentExact() {
+        double total = totalUsd();
+        if (total <= 0.0001) return 0.0;
+        double pct = (remainingUsd() / total) * 100.0;
+        return Math.max(0.0, Math.min(100.0, pct));
+    }
+
     /** Returns remaining credit as 0..100 integer percentage for graphical bar display. */
     int remainingPercent() {
-        double total = totalUsd();
-        if (total <= 0.0001) return 0;
-        int pct = (int) Math.round((remainingUsd() / total) * 100.0);
-        return Math.max(0, Math.min(100, pct));
+        double exact = remainingPercentExact();
+        if (usedUsd() > 0.0 && exact > 99.0 && exact < 100.0) return 99;
+        return Math.max(0, Math.min(100, (int) Math.round(exact)));
     }
 
     int featuresMask() { return prefs.getInt("features", FEAT_ALL); }

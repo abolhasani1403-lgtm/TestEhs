@@ -71,8 +71,8 @@ public final class MainActivity extends Activity {
     private View drawerOverlay;
     private LinearLayout main, drawer, transcript, attachStrip, composer;
     private LinearLayout chatList;
-    private TextView brand, modelLabel, status, planLabel, webSearchButton;
-    private ProgressBar creditBar;
+    private TextView brand, modelLabel, status, planLabel, creditPercentLabel, webSearchButton;
+    private View creditFill, creditEmpty;
     private EditText input;
     private ImageButton sendButton, attachButton;
     private ScrollView scroll;
@@ -428,26 +428,32 @@ public final class MainActivity extends Activity {
         drawerHead.setOnClickListener(v -> closeDrawer());
         drawer.addView(drawerHead);
 
-        // Plan name + graphical remaining bar (no dollar amounts or request counts)
+        // Plan name + percentage label + reliable graphical remaining bar (no dollar amounts or request counts)
         LinearLayout planRow = column();
         planRow.setBackground(fill(0xffeaf2ee, 10));
         planRow.setPadding(dp(10), dp(8), dp(10), dp(10));
+        LinearLayout planTop = row();
         planLabel = label("طرح: " + plans.label(), 12.5f, true);
         planLabel.setTextColor(TEAL);
-        planRow.addView(planLabel);
+        planTop.addView(planLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        creditPercentLabel = label("باقی‌مانده: 100%", 11.5f, true);
+        creditPercentLabel.setTextColor(TEAL);
+        planTop.addView(creditPercentLabel);
+        planRow.addView(planTop, new LinearLayout.LayoutParams(-1, -2));
 
-        creditBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        creditBar.setMax(100);
-        GradientDrawable track = fill(0xffd2e0d9, 6);
-        GradientDrawable fillBar = fill(TEAL, 6);
-        ClipDrawable clip = new ClipDrawable(fillBar, Gravity.START, ClipDrawable.HORIZONTAL);
-        LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[]{track, clip});
-        layers.setId(0, android.R.id.background);
-        layers.setId(1, android.R.id.progress);
-        creditBar.setProgressDrawable(layers);
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, dp(8));
+        LinearLayout barTrack = new LinearLayout(this);
+        barTrack.setOrientation(LinearLayout.HORIZONTAL);
+        barTrack.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        barTrack.setBackground(fill(0xffd2e0d9, 6));
+        barTrack.setWeightSum(100f);
+        creditFill = new View(this);
+        creditFill.setBackground(fill(TEAL, 6));
+        creditEmpty = new View(this);
+        barTrack.addView(creditFill, new LinearLayout.LayoutParams(0, -1, 100f));
+        barTrack.addView(creditEmpty, new LinearLayout.LayoutParams(0, -1, 0f));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, dp(9));
         barLp.topMargin = dp(6);
-        planRow.addView(creditBar, barLp);
+        planRow.addView(barTrack, barLp);
         drawer.addView(planRow, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout recallRow = row();
@@ -516,17 +522,42 @@ public final class MainActivity extends Activity {
         chatField.setText(TelegramBridge.adminChatId(this));
         panel.addView(chatField);
 
-        TextView note = label("برای ذخیره دائمی حتی پس از حذف برنامه، این مقادیر را در GitHub Secrets قرار دهید.", 11f, false);
-        note.setTextColor(MUTED);
-        panel.addView(note);
+        TextView feedback = label("نکته: قبل از تست، حتماً داخل تلگرام ربات را /start کنید.", 11f, false);
+        feedback.setTextColor(MUTED);
+        panel.addView(feedback);
 
-        new AlertDialog.Builder(this).setTitle("تنظیمات تلگرام").setView(panel)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تنظیمات تلگرام").setView(panel)
             .setNegativeButton("بستن", null)
-            .setPositiveButton("ذخیره و همگام‌سازی", (d, w) -> {
-                TelegramBridge.saveSettings(this, tokenField.getText().toString(), chatField.getText().toString());
-                pollTelegram();
-                setStatus("تنظیمات تلگرام ذخیره شد.");
-            }).show();
+            .setPositiveButton("ذخیره و تست اتصال", null)
+            .create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            TelegramBridge.saveSettings(this, tokenField.getText().toString(), chatField.getText().toString());
+            feedback.setTextColor(MUTED);
+            feedback.setText("در حال بررسی اتصال به تلگرام…");
+            v.setEnabled(false);
+            io.submit(() -> {
+                String res = TelegramBridge.testConnection(this);
+                TelegramBridge.pollCommands(this, plans, newKey -> {
+                    try {
+                        vault.saveMain(newKey);
+                        runOnUiThread(() -> { key = newKey; controls(); });
+                    } catch (Exception ignored) { }
+                });
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !dialog.isShowing()) return;
+                    v.setEnabled(true);
+                    if (res.startsWith("OK:")) {
+                        feedback.setTextColor(TEAL);
+                        feedback.setText("متصل شد (" + res.substring(3) + "). پیام تست به تلگرام ارسال شد.");
+                        controls();
+                    } else {
+                        feedback.setTextColor(0xffb91c1c);
+                        feedback.setText(res);
+                    }
+                });
+            });
+        });
     }
 
     private void refreshChatList() {
@@ -1491,8 +1522,26 @@ public final class MainActivity extends Activity {
         if (planLabel != null) {
             planLabel.setText("طرح: " + plans.label());
         }
-        if (creditBar != null) {
-            creditBar.setProgress(plans.remainingPercent());
+        double pctExact = plans.remainingPercentExact();
+        if (creditPercentLabel != null) {
+            String pctText;
+            if (pctExact >= 99.95) pctText = "100%";
+            else if (pctExact <= 0.05) pctText = "0%";
+            else pctText = String.format(Locale.US, "%.1f%%", pctExact);
+            creditPercentLabel.setText("باقی‌مانده: " + pctText);
+            creditPercentLabel.setTextColor(pctExact < 5 ? 0xffdc2626 : pctExact < 20 ? 0xffd97706 : TEAL);
+        }
+        if (creditFill != null && creditEmpty != null) {
+            float fillW = (float) Math.max(0.0, Math.min(100.0, pctExact));
+            float emptyW = Math.max(0f, 100f - fillW);
+            ((LinearLayout.LayoutParams) creditFill.getLayoutParams()).weight = fillW;
+            ((LinearLayout.LayoutParams) creditEmpty.getLayoutParams()).weight = emptyW;
+            creditFill.setVisibility(fillW <= 0.05f ? View.GONE : View.VISIBLE);
+            creditEmpty.setVisibility(emptyW <= 0.05f ? View.GONE : View.VISIBLE);
+            int barColor = pctExact < 5 ? 0xffdc2626 : pctExact < 20 ? 0xffd97706 : TEAL;
+            creditFill.setBackground(fill(barColor, 6));
+            creditFill.requestLayout();
+            creditEmpty.requestLayout();
         }
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");
@@ -1524,6 +1573,12 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("draft", input.getText().toString());
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        pollTelegram();
+        controls();
     }
 
     @Override protected void onStop() { super.onStop(); stopPlayer(); }
