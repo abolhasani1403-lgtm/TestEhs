@@ -44,11 +44,13 @@ final class GapApi {
         + "Use short Markdown headings (## or ###) and **bold** only where these help navigation; "
         + "do not add headings to simple answers. "
         + "Whenever comparing numbers, showing trends, statistics, or when the user asks for a chart or bar graph, "
-        + "include a fenced gap-chart block with a single JSON object, for example: "
+        + "include a fenced gap-chart block with a single JSON object. "
+        + "For bar or discrete line charts use: "
         + "```gap-chart\n{\"type\":\"bar\",\"title\":\"Example\",\"labels\":[\"A\",\"B\"],\"values\":[1,2]}\n```\n"
-        + "Allowed types: bar or line; use 2 to 10 short labels with matching finite numbers. "
-        + "Use the user's language for labels and title. Use supplied or sourced values; explicitly label "
-        + "any illustrative data. Never invent image URLs.";
+        + "For mathematical curves/functions (e.g. parabolas, sin, cos, exp), use type \"curve\" with expr, xmin, xmax so it plots smoothly: "
+        + "```gap-chart\n{\"type\":\"curve\",\"title\":\"y = x^2 - 4x + 3\",\"expr\":\"x^2 - 4*x + 3\",\"xmin\":-1,\"xmax\":5}\n```\n"
+        + "Allowed types: bar, line, or curve. Use the user's language for labels and title. "
+        + "Use supplied or sourced values; explicitly label any illustrative data. Never invent image URLs.";
 
     static final String CONTINUE_ANSWER =
         "Continue your previous answer from exactly where it was cut off. Use the same language "
