@@ -6,19 +6,17 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
-import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Renders a LaTeX formula the way the desktop client does, by typesetting it
- * with KaTeX inside a small WebView. The page reports its real height through
- * a JavaScript bridge once the formula is typeset, so the view is never
- * clipped. When the page cannot be loaded the formula falls back to a
- * readable monospace block.
+ * Renders a LaTeX formula with KaTeX inside a WebView at a consistent readable
+ * font size (without viewport shrinking) and reports its real height via a
+ * JavaScript bridge.
  */
 final class MathView {
     private static final String KATEX_VERSION = "0.16.9";
@@ -26,7 +24,6 @@ final class MathView {
 
     private MathView() { }
 
-    /** Bridges the KaTeX page back to Java so the view can follow the formula height. */
     private static final class Bridge {
         private final WebView web;
         private final float density;
@@ -38,7 +35,7 @@ final class MathView {
             try { height = Float.parseFloat(value); }
             catch (Exception e) { return; }
             if (height <= 4 || height > 3000) return;
-            int pixels = Math.round(height * density) + Math.round(6 * density);
+            int pixels = Math.round(height * density) + Math.round(8 * density);
             web.post(() -> {
                 ViewGroup.LayoutParams params = web.getLayoutParams();
                 if (params != null && params.height != pixels) {
@@ -53,17 +50,18 @@ final class MathView {
         LinearLayout holder = new LinearLayout(context);
         holder.setOrientation(LinearLayout.VERTICAL);
         holder.setGravity(Gravity.CENTER);
-        holder.setPadding(dp(context, 6), dp(context, 6), dp(context, 6), dp(context, 6));
+        holder.setPadding(dp(context, 4), dp(context, 4), dp(context, 4), dp(context, 4));
 
         final WebView web = new WebView(context);
         web.getSettings().setJavaScriptEnabled(true);
         web.setBackgroundColor(0x00000000);
         web.setVerticalScrollBarEnabled(false);
         web.setHorizontalScrollBarEnabled(true);
-        web.getSettings().setUseWideViewPort(true);
+        // Keep viewport at 1:1 CSS pixels so wide equations scroll horizontally instead of shrinking to tiny text.
+        web.getSettings().setUseWideViewPort(false);
         web.getSettings().setLoadWithOverviewMode(false);
         web.getSettings().setTextZoom(100);
-        holder.addView(web, new LinearLayout.LayoutParams(-1, Math.round(dp(context, 26))));
+        holder.addView(web, new LinearLayout.LayoutParams(-1, Math.round(dp(context, 30))));
 
         final TextView fallback = fallback(context, formula);
         fallback.setVisibility(View.GONE);
@@ -73,7 +71,6 @@ final class MathView {
 
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView view, String url) {
-                // The KaTeX scripts run after load, so the height is polled a few times.
                 for (int attempt = 0; attempt < 12; attempt++) {
                     view.postDelayed(() -> view.evaluateJavascript(
                         "(function(){var h=document.body?document.body.scrollHeight:0;"
@@ -99,7 +96,7 @@ final class MathView {
     private static TextView fallback(Context context, String formula) {
         TextView view = new TextView(context);
         view.setTypeface(Typeface.MONOSPACE);
-        view.setTextSize(12);
+        view.setTextSize(13);
         view.setTextColor(0xff4a3b28);
         view.setGravity(Gravity.CENTER);
         view.setTextDirection(View.TEXT_DIRECTION_LTR);
@@ -109,19 +106,22 @@ final class MathView {
 
     private static String page(String formula, boolean inline) {
         String escaped = formula.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-        String script = inline
-            ? "katex.render(el.textContent,el,{displayMode:false,throwOnError:false});"
-            : "renderMathInElement(el,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\[',right:'\\]',display:true}],throwOnError:false});";
+        String displayMode = inline ? "false" : "true";
         return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">"
             + "<link rel=\"stylesheet\" href=\"" + BASE + "katex.min.css\">"
             + "<script defer src=\"" + BASE + "katex.min.js\"></script>"
-            + "<script defer src=\"" + BASE + "contrib/auto-render.min.js\"></script>"
-            + "</head><body style=\"margin:0;padding:0;background:transparent;overflow-x:auto;\">"
-            + "<div id=\"formula\" style=\"font-size:16px;line-height:1.7;white-space:nowrap;\">" + escaped + "</div>"
+            + "<style>"
+            + "html,body{margin:0;padding:0;background:transparent;overflow-x:auto;overflow-y:hidden;}"
+            + "#formula{font-size:16px;line-height:1.6;color:#172536;direction:ltr;unicode-bidi:isolate;"
+            + (inline ? "text-align:left;" : "text-align:center;") + "padding:2px 4px;}"
+            + ".katex-display{margin:0.2em 0 !important;overflow-x:auto;overflow-y:hidden;}"
+            + "</style>"
+            + "</head><body>"
+            + "<div id=\"formula\">" + escaped + "</div>"
             + "<script>window.addEventListener('load',function(){"
             + "var el=document.getElementById('formula');"
-            + "try{" + script + "}catch(e){}"
+            + "try{katex.render(el.textContent,el,{displayMode:" + displayMode + ",throwOnError:false});}catch(e){}"
             + "setTimeout(function(){"
             + "var h=document.body?document.body.scrollHeight:0;"
             + "var box=el.getBoundingClientRect();"

@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -17,8 +16,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
-import android.text.Html;
 import android.text.Editable;
+import android.text.Html;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Base64;
@@ -27,8 +26,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
 import android.widget.*;
 import org.json.JSONObject;
@@ -41,9 +38,8 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /**
- * GapGPT for Android. The layout follows the desktop client: a brand badge and
- * a model row on top, the conversation in the middle, a status line and a
- * rounded composer at the bottom, with the chat list in a slide-in drawer.
+ * GapGPT for Android. Modernized UI with LaTeX fixes, white-background
+ * graphical charts, live web search toggle, and graphical audio player.
  */
 public final class MainActivity extends Activity {
     private static final int PICK = 41, EXPORT = 42, IMPORT = 43;
@@ -53,14 +49,23 @@ public final class MainActivity extends Activity {
     private static final String PAREN_CLOSE = "\\)";
     private static final String ENV_BEGIN = "\\begin{";
     private static final String ENV_END = "\\end{";
-    private static final int INK=0xff202622, TEAL=0xff245944, MUTED=0xff6f7b76, USER=0xffedf5f0;
-    private static final int COMPOSER=0xffebebed, SEND=0xff303033, LINE=0xffd4ddd7, WHITE=0xffffffff;
+
+    private static final int INK = 0xff1b2420;
+    private static final int TEAL = 0xff1f5c48;
+    private static final int MUTED = 0xff62706a;
+    private static final int BG = 0xfff5f7f6;
+    private static final int USER = 0xffe6f2ec;
+    private static final int USER_BORDER = 0xffcde0d6;
+    private static final int CARD_BORDER = 0xffe1e8e4;
+    private static final int LINE = 0xffd2ddd7;
+    private static final int WHITE = 0xffffffff;
 
     private Typeface regular, bold;
     private FrameLayout root;
     private View drawerOverlay;
-    private LinearLayout main, drawer, transcript, attachStrip, chatList, composer;
-    private TextView brand, modelLabel, status, planLabel, planUsage;
+    private LinearLayout main, drawer, transcript, attachStrip, composer;
+    private LinearLayout chatList;
+    private TextView brand, modelLabel, status, planLabel, planUsage, webSearchButton;
     private EditText input;
     private ImageButton sendButton, attachButton;
     private ScrollView scroll;
@@ -71,6 +76,7 @@ public final class MainActivity extends Activity {
     private String model = "", key = "";
     private long chat = 0;
     private boolean archivedView = false;
+    private boolean webSearch = false;
     private final List<Attachment> attachments = new ArrayList<>();
     private GapApi.Call call;
     private Future<?> pending;
@@ -106,6 +112,7 @@ public final class MainActivity extends Activity {
             }
         }
         SharedPreferences prefs = getSharedPreferences("interface", MODE_PRIVATE);
+        webSearch = prefs.getBoolean("web_search", false);
         String savedModel = prefs.getString("model", "");
         List<String> active = models.active();
         if (savedModel.isEmpty() || !active.contains(savedModel)) savedModel = active.isEmpty() ? "" : active.get(0);
@@ -119,7 +126,6 @@ public final class MainActivity extends Activity {
         if (key.isEmpty() && model.isEmpty()) setStatus("برای شروع، کلید API و یک مدل را انتخاب کنید.");
     }
 
-    /** Reads the API key that was baked into the APK at build time, when present. */
     private String bundledKey() {
         try (InputStream in = getAssets().open("api_key.txt")) {
             return new String(GapApi.readLimited(in, 4096), StandardCharsets.UTF_8).trim();
@@ -188,8 +194,8 @@ public final class MainActivity extends Activity {
         b.setTypeface(bold);
         b.setTextSize(12f);
         b.setTextColor(primary ? WHITE : TEAL);
-        b.setBackground(fill(primary ? SEND : USER, 9));
-        b.setPadding(dp(9), 0, dp(9), 0);
+        b.setBackground(primary ? fill(TEAL, 11) : outlined(WHITE, 11, LINE));
+        b.setPadding(dp(11), 0, dp(11), 0);
         b.setMinHeight(dp(34));
         b.setMinimumHeight(dp(34));
         b.setMinWidth(0);
@@ -202,7 +208,7 @@ public final class MainActivity extends Activity {
         b.setImageResource(resource);
         b.setContentDescription(description);
         b.setBackground(fill(0x00000000, 18));
-        b.setPadding(dp(6), dp(6), dp(6), dp(6));
+        b.setPadding(dp(7), dp(7), dp(7), dp(7));
         b.setOnClickListener(click);
         return b;
     }
@@ -210,51 +216,65 @@ public final class MainActivity extends Activity {
     private void build() {
         root = new FrameLayout(this);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        root.setBackgroundColor(BG);
         main = column();
+        main.setBackgroundColor(BG);
         root.addView(main, new FrameLayout.LayoutParams(-1, -1));
         drawerOverlay = new View(this);
-        drawerOverlay.setBackgroundColor(0x33000000);
+        drawerOverlay.setBackgroundColor(0x44000000);
         drawerOverlay.setVisibility(View.GONE);
         drawerOverlay.setOnClickListener(v -> closeDrawer());
         root.addView(drawerOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout top = column();
-        top.setPadding(dp(10), dp(8), dp(10), dp(6));
+        top.setPadding(dp(12), dp(8), dp(12), dp(8));
         top.setBackgroundColor(WHITE);
         main.addView(top);
 
-        brand = label("EAD", 15, true);
+        LinearLayout headerRow = row();
+        top.addView(headerRow);
+
+        brand = label("EAD", 14, true);
         brand.setTextColor(TEAL);
         brand.setGravity(Gravity.CENTER);
-        brand.setBackground(outlined(USER, 14, 0xffd9e9df));
-        brand.setPadding(dp(13), dp(3), dp(13), dp(3));
-        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(-2, -2);
-        brandParams.gravity = Gravity.CENTER_HORIZONTAL;
-        top.addView(brand, brandParams);
+        brand.setBackground(outlined(USER, 14, USER_BORDER));
+        brand.setPadding(dp(12), dp(4), dp(12), dp(4));
+        headerRow.addView(brand);
 
-        LinearLayout modelsRow = row();
-        top.addView(modelsRow);
-        modelsRow.addView(button("مدل", false, v -> chooseModel()));
-        modelLabel = label("انتخاب مدل", 13, false);
+        modelLabel = label("انتخاب مدل", 12.5f, true);
         modelLabel.setGravity(Gravity.CENTER_VERTICAL);
-        modelLabel.setBackground(outlined(WHITE, 9, LINE));
-        modelLabel.setPadding(dp(9), dp(6), dp(9), dp(6));
+        modelLabel.setBackground(outlined(BG, 11, LINE));
+        modelLabel.setPadding(dp(10), dp(7), dp(10), dp(7));
         modelLabel.setSingleLine(true);
         modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         modelLabel.setOnClickListener(v -> chooseModel());
         LinearLayout.LayoutParams modelParams = new LinearLayout.LayoutParams(0, -2, 1);
-        modelParams.setMarginStart(dp(5));
-        modelParams.setMarginEnd(dp(5));
-        modelsRow.addView(modelLabel, modelParams);
+        modelParams.setMarginStart(dp(6));
+        modelParams.setMarginEnd(dp(6));
+        headerRow.addView(modelLabel, modelParams);
+
         ImageButton newChatButton = icon(R.drawable.ic_add, "گفت‌وگوی جدید", v -> newChat());
-        modelsRow.addView(newChatButton);
-        modelsRow.addView(button("مدل‌ها", false, v -> showModels()));
-        modelsRow.addView(button("چت‌ها", false, v -> openDrawer()));
+        newChatButton.setBackground(outlined(USER, 11, USER_BORDER));
+        LinearLayout.LayoutParams newChatLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        newChatLp.setMarginEnd(dp(5));
+        headerRow.addView(newChatButton, newChatLp);
+
+        Button modelsBtn = button("مدل‌ها", false, v -> showModels());
+        LinearLayout.LayoutParams modelsBtnLp = new LinearLayout.LayoutParams(-2, dp(34));
+        modelsBtnLp.setMarginEnd(dp(5));
+        headerRow.addView(modelsBtn, modelsBtnLp);
+
+        Button chatsBtn = button("چت‌ها", true, v -> openDrawer());
+        headerRow.addView(chatsBtn, new LinearLayout.LayoutParams(-2, dp(34)));
+
+        View topDivider = new View(this);
+        topDivider.setBackgroundColor(CARD_BORDER);
+        main.addView(topDivider, new LinearLayout.LayoutParams(-1, dp(1)));
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         transcript = column();
-        transcript.setPadding(dp(12), dp(10), dp(12), dp(10));
+        transcript.setPadding(dp(12), dp(12), dp(12), dp(12));
         scroll.addView(transcript);
         main.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -264,7 +284,7 @@ public final class MainActivity extends Activity {
         main.addView(status);
 
         attachStrip = row();
-        attachStrip.setPadding(dp(10), 0, dp(10), 0);
+        attachStrip.setPadding(dp(10), 0, dp(10), dp(4));
         attachStrip.setVisibility(View.GONE);
         ScrollView stripScroll = new ScrollView(this);
         stripScroll.setHorizontalScrollBarEnabled(false);
@@ -272,30 +292,51 @@ public final class MainActivity extends Activity {
         main.addView(stripScroll, new LinearLayout.LayoutParams(-1, -2));
 
         composer = row();
-        composer.setGravity(Gravity.BOTTOM);
-        composer.setBackground(outlined(COMPOSER, 25, 0xffdedee1));
-        composer.setPadding(dp(6), dp(6), dp(6), dp(6));
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        composer.setBackground(outlined(WHITE, 24, LINE));
+        composer.setPadding(dp(8), dp(6), dp(8), dp(6));
         LinearLayout.LayoutParams composerParams = new LinearLayout.LayoutParams(-1, -2);
-        composerParams.setMargins(dp(8), dp(4), dp(8), dp(10));
+        composerParams.setMargins(dp(10), dp(4), dp(10), dp(10));
         main.addView(composer, composerParams);
 
         attachButton = icon(R.drawable.ic_add, "افزودن پیوست", v -> pickFile());
-        composer.addView(attachButton);
+        attachButton.setBackground(fill(BG, 16));
+        composer.addView(attachButton, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        webSearchButton = label("وب", 11.5f, true);
+        webSearchButton.setGravity(Gravity.CENTER);
+        webSearchButton.setPadding(dp(10), dp(7), dp(10), dp(7));
+        webSearchButton.setOnClickListener(v -> {
+            webSearch = !webSearch;
+            getSharedPreferences("interface", MODE_PRIVATE).edit().putBoolean("web_search", webSearch).apply();
+            updateWebSearchButton();
+            setStatus(webSearch ? "جستجوی زنده وب روشن شد." : "جستجوی وب خاموش شد.");
+        });
+        LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(-2, -2);
+        webParams.setMarginStart(dp(5));
+        webParams.setMarginEnd(dp(5));
+        composer.addView(webSearchButton, webParams);
+        updateWebSearchButton();
+
         input = new EditText(this);
         input.setTypeface(regular);
         input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
         input.setTextSize(14);
         input.setHint("پیام خود را بنویسید…");
         input.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         input.setBackgroundColor(0x00000000);
+        input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setMaxLines(5);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24000)});
         composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+
         sendButton = icon(R.drawable.ic_send, "ارسال پیام", v -> { if (call != null) stop(); else send(); });
-        sendButton.setBackground(fill(SEND, 18));
-        composer.addView(sendButton);
+        sendButton.setBackground(fill(TEAL, 19));
+        composer.addView(sendButton, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
         input.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             public void onTextChanged(CharSequence s, int start, int before, int count) { }
@@ -313,6 +354,12 @@ public final class MainActivity extends Activity {
             });
             root.post(() -> applyLightBars(0));
         }
+    }
+
+    private void updateWebSearchButton() {
+        if (webSearchButton == null) return;
+        webSearchButton.setBackground(webSearch ? fill(TEAL, 14) : outlined(BG, 14, LINE));
+        webSearchButton.setTextColor(webSearch ? WHITE : MUTED);
     }
 
     private void applyLightBars(int attempt) {
@@ -425,11 +472,9 @@ public final class MainActivity extends Activity {
     // ---------------------------------------------------------------- models
 
     private String sortMode = "kind", kindFilter = "", providerFilter = "", catalogPick = "";
-
     private AlertDialog modelsDialog;
     private boolean activeModelsOpen = false;
 
-    /** Fetches the model list for the active key and adds it to the catalogue. */
     private void refreshModels() {
         if (key.isEmpty()) { keyDialog(); return; }
         setStatus("در حال به‌روزرسانی فهرست مدل‌ها…");
@@ -619,7 +664,6 @@ public final class MainActivity extends Activity {
         controls();
     }
 
-    /** Asks for an activation code and unlocks the plan it carries. */
     private void activateDialog(String message) {
         LinearLayout panel = column();
         panel.setPadding(dp(18), dp(8), dp(18), dp(8));
@@ -875,7 +919,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** A tidy attachment card, used in the composer strip and above a sent question. */
     private LinearLayout attachmentCard(String names, String mime, Uri uri) {
         LinearLayout card = row();
         card.setBackground(outlined(WHITE, 12, 0xffdce5e7));
@@ -990,6 +1033,7 @@ public final class MainActivity extends Activity {
         call = current;
         controls();
         final String usedModel = model;
+        final boolean useWeb = webSearch;
         pending = io.submit(() -> {
             try {
                 List<GapApi.Part> parts = new ArrayList<>();
@@ -1002,6 +1046,12 @@ public final class MainActivity extends Activity {
                         Documents.Extracted extracted = Documents.extract(data, file.name);
                         parts.add(GapApi.Part.text("Attached document (" + file.name + "):\n" + extracted.text));
                     }
+                }
+                if (useWeb && GapApi.usesAttachments(usedModel)) {
+                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال جستجو در وب…"); });
+                    String webResults = WebSearch.search(finalPrompt);
+                    if (!webResults.isEmpty()) parts.add(GapApi.Part.text(webResults));
+                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال پاسخ دادن…"); });
                 }
                 boolean recall = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", false);
                 List<JSONObject> context = archive.context(chat, finalPrompt, recall, 72000);
@@ -1108,14 +1158,19 @@ public final class MainActivity extends Activity {
         try { turns = archive.turns(chat, 40); }
         catch (Throwable t) { turns = new ArrayList<>(); android.util.Log.w("GapGPT", "history unavailable", t); }
         if (turns.isEmpty() && pendingPrompt == null) {
-            TextView welcome = label("چطور می‌توانم کمک کنم؟", 22, true);
+            LinearLayout hero = column();
+            hero.setPadding(dp(16), dp(36), dp(16), dp(16));
+            hero.setGravity(Gravity.CENTER);
+            TextView welcome = label("چطور می‌توانم کمک کنم؟", 21, true);
             welcome.setGravity(Gravity.CENTER);
-            welcome.setTextColor(0xff20382c);
-            transcript.addView(welcome);
-            TextView hint = label("مدل دلخواهتان را انتخاب کنید و پیام بنویسید.", 13.5f, false);
+            welcome.setTextColor(0xff1b3328);
+            hero.addView(welcome);
+            TextView hint = label("مدل دلخواهتان را انتخاب کنید، در صورت نیاز «وب» را روشن کنید و پیام بنویسید.", 13f, false);
             hint.setGravity(Gravity.CENTER);
             hint.setTextColor(MUTED);
-            transcript.addView(hint);
+            hint.setPadding(0, dp(6), 0, 0);
+            hero.addView(hint);
+            transcript.addView(hero);
         }
         for (Archive.Turn turn : turns) {
             bubble("شما", turn.prompt, true, "", "", turn.attachment);
@@ -1129,14 +1184,26 @@ public final class MainActivity extends Activity {
 
     private void bubble(String from, String text, boolean user, String file, String mime, String attachments) {
         LinearLayout card = column();
-        card.setBackground(user ? fill(USER, 16) : outlined(WHITE, 16, 0xffeef1ef));
-        card.setPadding(dp(12), dp(8), dp(12), dp(9));
+        card.setBackground(user ? outlined(USER, 18, USER_BORDER) : outlined(WHITE, 18, CARD_BORDER));
+        card.setPadding(dp(13), dp(10), dp(13), dp(11));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(user ? dp(16) : 0, dp(4), user ? 0 : dp(16), dp(6));
+        params.setMargins(user ? dp(24) : 0, dp(5), user ? 0 : dp(16), dp(7));
         transcript.addView(card, params);
-        TextView who = label(from, 11, true);
+
+        LinearLayout header = row();
+        TextView who = label(from, 11.5f, true);
         who.setTextColor(TEAL);
-        card.addView(who);
+        header.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!user && text != null && !text.trim().isEmpty()) {
+            TextView copyBtn = label("کپی", 10.5f, true);
+            copyBtn.setTextColor(MUTED);
+            copyBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
+            copyBtn.setBackground(outlined(BG, 8, LINE));
+            copyBtn.setOnClickListener(v -> copyText(text));
+            header.addView(copyBtn);
+        }
+        card.addView(header);
+
         if (user && attachments != null && !attachments.isEmpty()) {
             card.addView(attachmentCard(attachments, null, null));
         }
@@ -1144,7 +1211,15 @@ public final class MainActivity extends Activity {
         if (file != null && !file.isEmpty()) addMedia(card, file, mime == null ? "" : mime);
     }
 
-    private static final java.util.regex.Pattern CHART_BLOCK = java.util.regex.Pattern.compile("(?s)```gap-chart[ \\t]*\\n(.*?)\\n[ \\t]*```");
+    private void copyText(String text) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("GapGPT", text));
+            setStatus("پاسخ کپی شد.");
+        }
+    }
+
+    private static final java.util.regex.Pattern CHART_BLOCK = java.util.regex.Pattern.compile("(?s)```(?:gap-chart|chart)[ \\t]*\\r?\\n(.*?)\\r?\\n[ \\t]*```");
 
     private void addRich(LinearLayout card, String text) {
         java.util.regex.Matcher matcher = CHART_BLOCK.matcher(text);
@@ -1155,10 +1230,13 @@ public final class MainActivity extends Activity {
             ChartView chart = new ChartView(this);
             if (chart.load(spec)) {
                 LinearLayout holder = column();
-                holder.setBackground(fill(WHITE, 10));
-                holder.setPadding(dp(8), dp(6), dp(8), dp(4));
-                holder.addView(chart, new LinearLayout.LayoutParams(-1, dp(170)));
-                card.addView(holder);
+                holder.setBackground(outlined(WHITE, 12, 0xffdce5ea));
+                holder.setPadding(dp(8), dp(8), dp(8), dp(6));
+                LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
+                hp.topMargin = dp(6);
+                hp.bottomMargin = dp(6);
+                holder.addView(chart, new LinearLayout.LayoutParams(-1, dp(210)));
+                card.addView(holder, hp);
             } else {
                 addText(card, "```gap-chart\n" + spec + "\n```");
             }
@@ -1166,7 +1244,6 @@ public final class MainActivity extends Activity {
         }
         addText(card, text.substring(cursor));
     }
-
 
     private void addText(LinearLayout card, String raw) {
         String rest = raw == null ? "" : raw;
@@ -1177,19 +1254,30 @@ public final class MainActivity extends Activity {
             int bracketEnd = bracketStart < 0 ? -1 : rest.indexOf(BRACKET_CLOSE, bracketStart + 2);
             int envStart = rest.indexOf(ENV_BEGIN);
             int envEnd = envStart < 0 ? -1 : rest.indexOf(ENV_END, envStart);
+            int envClose = envEnd < 0 ? -1 : rest.indexOf('}', envEnd + ENV_END.length());
             int inlineStart = inlineMathStart(rest);
             boolean parenInline = inlineStart >= 0 && rest.startsWith(PAREN_OPEN, inlineStart);
-            int inlineEnd = inlineStart < 0 ? -1
-                : (parenInline ? rest.indexOf(PAREN_CLOSE, inlineStart + 2) : rest.indexOf('$', inlineStart + 1));
-            boolean hasEnvironment = envStart >= 0 && envEnd > envStart;
+            int inlineEnd = -1;
+            if (inlineStart >= 0) {
+                if (parenInline) {
+                    inlineEnd = rest.indexOf(PAREN_CLOSE, inlineStart + 2);
+                } else {
+                    int candidate = rest.indexOf('$', inlineStart + 1);
+                    int lineBreak = rest.indexOf('\n', inlineStart + 1);
+                    if (candidate > inlineStart + 1 && (lineBreak < 0 || candidate < lineBreak)) {
+                        inlineEnd = candidate;
+                    }
+                }
+            }
+            boolean hasEnvironment = envStart >= 0 && envClose > envStart;
             boolean hasDisplay = displayStart >= 0 && displayEnd > displayStart;
             boolean hasBracket = bracketStart >= 0 && bracketEnd > bracketStart;
             boolean hasInline = inlineStart >= 0 && inlineEnd > inlineStart;
             if (!hasDisplay && !hasBracket && !hasInline && !hasEnvironment) { addPlain(card, rest); return; }
             if (hasEnvironment && (!hasDisplay || envStart < displayStart) && (!hasBracket || envStart < bracketStart) && (!hasInline || envStart < inlineStart)) {
                 addPlain(card, rest.substring(0, envStart));
-                addFormula(card, rest.substring(envStart, envEnd + 6), false);
-                rest = rest.substring(envEnd + 6);
+                addFormula(card, rest.substring(envStart, envClose + 1), false);
+                rest = rest.substring(envClose + 1);
                 continue;
             }
             if (hasDisplay && (!hasBracket || displayStart < bracketStart) && (!hasInline || displayStart < inlineStart)) {
@@ -1210,17 +1298,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** Finds the start of an inline formula: either $...$ or \(...\). */
+    /** Finds the start of an inline formula: either $...$ (same line) or \(...\). */
     private static int inlineMathStart(String text) {
         int dollar = -1;
         for (int i = 0; i < text.length(); i++) {
             if (text.charAt(i) != '$') continue;
             if (i > 0 && text.charAt(i - 1) == '\\') continue;
             if (i + 1 < text.length() && Character.isDigit(text.charAt(i + 1))) continue;
-            if (i + 1 < text.length() && text.charAt(i + 1) == '$') continue;
-            if (i + 1 >= text.length()) continue;
-            dollar = i;
-            break;
+            if (i + 1 < text.length() && text.charAt(i + 1) == '$') { i++; continue; }
+            int close = text.indexOf('$', i + 1);
+            int nl = text.indexOf('\n', i + 1);
+            if (close > i + 1 && (nl < 0 || close < nl)) {
+                dollar = i;
+                break;
+            }
         }
         int paren = text.indexOf(PAREN_OPEN);
         if (dollar < 0) return paren;
@@ -1236,11 +1327,11 @@ public final class MainActivity extends Activity {
         if (raw == null || raw.trim().isEmpty()) return;
         TextView view = new TextView(this);
         view.setTypeface(regular);
-        view.setTextSize(14);
+        view.setTextSize(14.5f);
         view.setTextColor(INK);
         view.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         view.setGravity(Gravity.START);
-        view.setLineSpacing(0, 1.25f);
+        view.setLineSpacing(0, 1.3f);
         view.setTextIsSelectable(true);
         view.setText(Html.fromHtml(Markdown.toHtml(raw), Html.FROM_HTML_MODE_LEGACY));
         card.addView(view);
@@ -1264,24 +1355,16 @@ public final class MainActivity extends Activity {
                 card.addView(picture, new LinearLayout.LayoutParams(-1, dp(190)));
             }
         }
-        LinearLayout actions = row();
-        if (mime.startsWith("audio/")) actions.addView(button("پخش / توقف", false, v -> play(file)));
-        actions.addView(button("ذخیرهٔ فایل", false, v -> export(file, mime)));
-        card.addView(actions);
-    }
-
-    private void play(String file) {
-        if (playing.equals(file)) { stopPlayer(); return; }
-        stopPlayer();
-        try {
-            player = new MediaPlayer();
-            player.setDataSource(new File(archive.folder, file).getAbsolutePath());
-            player.prepare();
-            player.start();
-            playing = file;
-            setStatus("در حال پخش…");
-        } catch (Exception e) {
-            setStatus("پخش ممکن نشد.");
+        if (mime.startsWith("audio/")) {
+            AudioPlayerView audioPlayer = new AudioPlayerView(this, path, regular, () -> export(file, mime));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(8);
+            card.addView(audioPlayer, lp);
+        } else {
+            LinearLayout actions = row();
+            actions.setPadding(0, dp(6), 0, 0);
+            actions.addView(button("ذخیرهٔ فایل", false, v -> export(file, mime)));
+            card.addView(actions);
         }
     }
 
@@ -1315,6 +1398,10 @@ public final class MainActivity extends Activity {
         }
         attachButton.setEnabled(!busy && GapApi.usesAttachments(model));
         attachButton.setAlpha(attachButton.isEnabled() ? 1f : .4f);
+        if (webSearchButton != null) {
+            webSearchButton.setEnabled(!busy && GapApi.usesAttachments(model));
+            webSearchButton.setAlpha(webSearchButton.isEnabled() ? 1f : .45f);
+        }
         boolean hasContent = !input.getText().toString().trim().isEmpty() || !attachments.isEmpty();
         sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
         sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);

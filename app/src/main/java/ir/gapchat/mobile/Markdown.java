@@ -18,14 +18,14 @@ final class Markdown {
 
     static String toHtml(String source) {
         if (source == null || source.isEmpty()) return "";
-        String text = source.replace("\\r\\n", "\\n");
+        String text = source.replace("\r\n", "\n");
         StringBuilder out = new StringBuilder();
         Matcher fence = FENCE.matcher(text);
         int cursor = 0;
         while (fence.find()) {
             out.append(inline(text.substring(cursor, fence.start())));
             out.append("<pre><code style=\"background:#f4f6f5;border:1px solid #e6eae8;border-radius:8px;padding:8px;direction:ltr;text-align:left;display:block;font-family:monospace;font-size:12px\">")
-               .append(escape(fence.group(2))).append(escape(fence.group(3))).append("</code></pre>");
+               .append(escape(fence.group(2))).append("</code></pre>");
             cursor = fence.end();
         }
         out.append(inline(text.substring(cursor)));
@@ -44,7 +44,7 @@ final class Markdown {
                 continue;
             }
             String trimmed = line.trim();
-            if (trimmed.startsWith("&gt; ")) {
+            if (trimmed.startsWith("> ")) {
                 out.append("<blockquote style=\"border-inline-start:3px solid #d9e9df;padding-inline-start:8px;color:#465f59\">")
                    .append(escape(trimmed.substring(2))).append("</blockquote>");
                 continue;
