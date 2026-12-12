@@ -3,11 +3,14 @@ package ir.gapchat.mobile;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.provider.Settings;
+import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -15,19 +18,21 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * The three usage plans of the app.
- *
- * <p>Free allows one model with a small daily budget, Plus allows a configured
- * list of models and Pro allows every model. Each plan has its own request
- * budget over a rolling window. Plans are unlocked with activation codes of
- * fifteen characters; the code is bound to the device it was made for and can
- * be used only once.</p>
+ * Manages user tiers, dollar credits ($1, $2, $5, ...), per-feature flags
+ * (Web Search, PDF, Image, TTS, Telegram), and HMAC-SHA256 activation codes.
  */
 final class Plans {
     static final String FREE = "free", PLUS = "plus", PRO = "pro";
     static final String ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     private static final String PREFIX_FREE = "FRE", PREFIX_PLUS = "PLS", PREFIX_PRO = "PRO";
     private static final int CODE_LENGTH = 15;
+
+    static final int FEAT_WEB = 1;
+    static final int FEAT_PDF = 2;
+    static final int FEAT_IMG = 4;
+    static final int FEAT_TTS = 8;
+    static final int FEAT_TG  = 16;
+    static final int FEAT_ALL = FEAT_WEB | FEAT_PDF | FEAT_IMG | FEAT_TTS | FEAT_TG;
 
     private final Context context;
     private final SharedPreferences prefs;
@@ -36,150 +41,185 @@ final class Plans {
     private final List<String> plusModels = new ArrayList<>();
     private final int freeLimit, freeWindowHours, plusLimit, plusWindowHours, proLimit, proWindowHours;
 
+    static final class Activation {
+        final boolean ok;
+        final String tier;
+        final String message;
+        Activation(boolean ok, String tier, String message) {
+            this.ok = ok; this.tier = tier; this.message = message;
+        }
+    }
+
     Plans(Context context) {
         this.context = context.getApplicationContext();
-        prefs = this.context.getSharedPreferences("licence", Context.MODE_PRIVATE);
+        this.prefs = this.context.getSharedPreferences("licence", Context.MODE_PRIVATE);
         String loadedSalt = "ead-2026";
-        int loadedFreeLimit = 15, loadedFreeWindow = 24;
-        int loadedPlusLimit = 15, loadedPlusWindow = 6;
-        int loadedProLimit = 30, loadedProWindow = 6;
-        try (java.io.InputStream in = this.context.getAssets().open("plans.json")) {
-            JSONObject data = new JSONObject(new String(GapApi.readLimited(in, 200000), StandardCharsets.UTF_8));
-            loadedSalt = data.optString("salt", loadedSalt);
-            loadedFreeLimit = data.optInt("freeDailyLimit", loadedFreeLimit);
-            loadedFreeWindow = data.optInt("freeWindowHours", loadedFreeWindow);
-            loadedPlusLimit = data.optInt("plusDailyLimit", loadedPlusLimit);
-            loadedPlusWindow = data.optInt("plusWindowHours", loadedPlusWindow);
-            loadedProLimit = data.optInt("proDailyLimit", loadedProLimit);
-            loadedProWindow = data.optInt("proWindowHours", loadedProWindow);
-            for (String name : data.optString("freeModels", "").split(",")) {
-                if (!name.trim().isEmpty()) freeModels.add(name.trim());
-            }
-            for (String name : data.optString("plusModels", "").split(",")) {
-                if (!name.trim().isEmpty()) plusModels.add(name.trim());
+        int fLim = 15, fWin = 24, pLim = 15, pWin = 6, rLim = 30, rWin = 6;
+        try (InputStream in = this.context.getAssets().open("plans.json")) {
+            String raw = new String(GapApi.readLimited(in, 65536), StandardCharsets.UTF_8);
+            JSONObject obj = new JSONObject(raw);
+            loadedSalt = obj.optString("salt", loadedSalt);
+            JSONObject tiers = obj.optJSONObject("tiers");
+            if (tiers != null) {
+                JSONObject f = tiers.optJSONObject("free");
+                if (f != null) {
+                    fLim = f.optInt("limit", fLim);
+                    fWin = f.optInt("windowHours", fWin);
+                    fillList(f.optJSONArray("models"), freeModels);
+                }
+                JSONObject p = tiers.optJSONObject("plus");
+                if (p != null) {
+                    pLim = p.optInt("limit", pLim);
+                    pWin = p.optInt("windowHours", pWin);
+                    fillList(p.optJSONArray("models"), plusModels);
+                }
+                JSONObject r = tiers.optJSONObject("pro");
+                if (r != null) {
+                    rLim = r.optInt("limit", rLim);
+                    rWin = r.optInt("windowHours", rWin);
+                }
             }
         } catch (Exception ignored) { }
-        salt = loadedSalt;
-        freeLimit = loadedFreeLimit;
-        freeWindowHours = loadedFreeWindow;
-        plusLimit = loadedPlusLimit;
-        plusWindowHours = loadedPlusWindow;
-        proLimit = loadedProLimit;
-        proWindowHours = loadedProWindow;
-        if (freeModels.isEmpty()) freeModels.add(GapApi.DEFAULT_MODEL);
+        this.salt = loadedSalt;
+        this.freeLimit = fLim; this.freeWindowHours = fWin;
+        this.plusLimit = pLim; this.plusWindowHours = pWin;
+        this.proLimit = rLim; this.proWindowHours = rWin;
+
+        if (!prefs.contains("credit_total")) {
+            prefs.edit().putFloat("credit_total", 1.00f).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+        }
     }
 
-    // ----------------------------------------------------------------- plan
-
-    String tier() {
-        String stored = prefs.getString("tier", FREE);
-        return FREE.equals(stored) || PLUS.equals(stored) || PRO.equals(stored) ? stored : FREE;
+    private static void fillList(JSONArray arr, List<String> dest) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            String v = arr.optString(i, "");
+            if (!v.isEmpty()) dest.add(v);
+        }
     }
 
+    String tier() { return prefs.getString("tier", FREE); }
     void setTier(String tier) { prefs.edit().putString("tier", tier).apply(); }
 
-    boolean isPlus() { return PLUS.equals(tier()); }
-    boolean isPro() { return PRO.equals(tier()); }
-
-    String label() {
-        String value = tier();
-        if (PRO.equals(value)) return "پرو";
-        if (PLUS.equals(value)) return "پلاس";
+    String label() { return labelOf(tier()); }
+    static String labelOf(String tier) {
+        if (PRO.equals(tier)) return "پرو";
+        if (PLUS.equals(tier)) return "پلاس";
         return "رایگان";
     }
 
-    // -------------------------------------------------------------- budget
+    double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 1.00f)); }
+    double usedUsd() { return Math.max(0.0, prefs.getFloat("credit_used", 0f)); }
+    double remainingUsd() { return Math.max(0.0, totalUsd() - usedUsd()); }
 
-    int limit() { return isPro() ? proLimit : (isPlus() ? plusLimit : freeLimit); }
-    int windowHours() { return isPro() ? proWindowHours : (isPlus() ? plusWindowHours : freeWindowHours); }
+    int featuresMask() { return prefs.getInt("features", FEAT_ALL); }
+    boolean hasFeature(int flag) { return (featuresMask() & flag) != 0; }
 
-    private List<Long> stamps() {
-        List<Long> list = new ArrayList<>();
+    void setRemoteCredit(double totalUsd) {
+        prefs.edit().putFloat("credit_total", (float) Math.max(0.0, totalUsd)).putFloat("credit_used", 0f).apply();
+    }
+
+    void addRemoteCredit(double addUsd) {
+        double next = totalUsd() + Math.max(0.0, addUsd);
+        prefs.edit().putFloat("credit_total", (float) next).apply();
+    }
+
+    void setRemoteFeatures(int mask) {
+        prefs.edit().putInt("features", mask).apply();
+    }
+
+    double recordUsage(String model, int promptTokens, int completionTokens) {
+        String kind = GapApi.kind(model);
+        double cost = AdminConfig.estimateCostUsd(model, promptTokens, completionTokens, kind);
+        float nextUsed = (float) (usedUsd() + cost);
+        prefs.edit().putFloat("credit_used", nextUsed).apply();
+        return cost;
+    }
+
+    int limit() {
+        String t = tier();
+        return PRO.equals(t) ? proLimit : PLUS.equals(t) ? plusLimit : freeLimit;
+    }
+
+    int windowHours() {
+        String t = tier();
+        return PRO.equals(t) ? proWindowHours : PLUS.equals(t) ? plusWindowHours : freeWindowHours;
+    }
+
+    int remaining() {
+        cleanWindow();
         String raw = prefs.getString("stamps", "");
-        for (String part : raw.split(",")) {
-            if (part.isEmpty()) continue;
-            try { list.add(Long.parseLong(part)); } catch (Exception ignored) { }
-        }
-        return list;
+        int count = raw.isEmpty() ? 0 : raw.split(",").length;
+        return Math.max(0, limit() - count);
     }
 
-    private void saveStamps(List<Long> list) {
-        StringBuilder sb = new StringBuilder();
-        for (Long value : list) {
-            if (sb.length() > 0) sb.append(',');
-            sb.append(value);
-        }
-        prefs.edit().putString("stamps", sb.toString()).apply();
-    }
-
-    /** Requests used inside the current window. */
-    int usedToday() {
-        long cutoff = System.currentTimeMillis() - windowHours() * 3600000L;
-        int count = 0;
-        for (long stamp : stamps()) if (stamp > cutoff) count++;
-        return count;
-    }
-
-    int remaining() { return Math.max(0, limit() - usedToday()); }
-
-    /** Counts one request; returns false when the budget of the window is used up. */
     boolean consume() {
+        if (remainingUsd() <= 0.0001) return false;
+        if (remaining() <= 0) return false;
         long now = System.currentTimeMillis();
-        long cutoff = now - windowHours() * 3600000L;
-        List<Long> list = new ArrayList<>();
-        for (long stamp : stamps()) if (stamp > cutoff) list.add(stamp);
-        if (list.size() >= limit()) return false;
-        list.add(now);
-        while (list.size() > 200) list.remove(0);
-        saveStamps(list);
+        String raw = prefs.getString("stamps", "");
+        String next = raw.isEmpty() ? String.valueOf(now) : raw + "," + now;
+        prefs.edit().putString("stamps", next).apply();
         return true;
     }
 
-    // -------------------------------------------------------------- models
-
-    /** The models the current plan may use, in catalogue order. */
-    List<String> allowedModels(List<String> catalog) {
-        if (isPro()) return new ArrayList<>(catalog);
-        Set<String> allowed = new LinkedHashSet<>(isPlus() ? plusModels : freeModels);
-        List<String> result = new ArrayList<>();
-        for (String model : catalog) if (allowed.contains(model)) result.add(model);
-        for (String model : allowed) if (!result.contains(model)) result.add(model);
-        return result;
+    private void cleanWindow() {
+        long cutoff = System.currentTimeMillis() - windowHours() * 3600_000L;
+        String raw = prefs.getString("stamps", "");
+        if (raw.isEmpty()) return;
+        StringBuilder kept = new StringBuilder();
+        for (String part : raw.split(",")) {
+            try {
+                long ts = Long.parseLong(part);
+                if (ts >= cutoff) {
+                    if (kept.length() > 0) kept.append(',');
+                    kept.append(ts);
+                }
+            } catch (NumberFormatException ignored) { }
+        }
+        prefs.edit().putString("stamps", kept.toString()).apply();
     }
 
-    boolean canUse(String model) { return isPro() || allowedModels(java.util.Collections.emptyList()).contains(model); }
+    boolean canUse(String model) {
+        if (model == null || model.isEmpty()) return false;
+        String kind = GapApi.kind(model);
+        if ("image".equals(kind) && !hasFeature(FEAT_IMG)) return false;
+        if ("audio".equals(kind) && !hasFeature(FEAT_TTS)) return false;
+        String t = tier();
+        if (PRO.equals(t)) return true;
+        if (PLUS.equals(t)) return plusModels.isEmpty() || plusModels.contains(model) || freeModels.contains(model);
+        return freeModels.isEmpty() || freeModels.contains(model);
+    }
 
-    // -------------------------------------------------------------- device
+    List<String> allowedModels(List<String> all) {
+        List<String> out = new ArrayList<>();
+        for (String m : all) if (canUse(m)) out.add(m);
+        return out;
+    }
 
-    /** A short code that identifies this device, shown to the user before activation. */
     String deviceCode() {
-        String androidId = "";
         try {
-            androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-        } catch (Exception ignored) { }
-        if (androidId == null) androidId = "";
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest((salt + "|device|" + androidId).getBytes(StandardCharsets.UTF_8));
+            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId == null) androidId = "unknown";
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest((salt + "|device|" + androidId).getBytes(StandardCharsets.UTF_8));
             return base62(hash, 8);
         } catch (Exception e) {
             return "EAD00000";
         }
     }
 
-    // --------------------------------------------------------------- codes
-
-    static final class Activation {
-        final boolean ok;
-        final String tier;
-        final String message;
-        Activation(boolean ok, String tier, String message) { this.ok = ok; this.tier = tier; this.message = message; }
-    }
-
-    /** Validates an activation code and unlocks the plan it carries. */
+    /**
+     * Supports:
+     * 1) Legacy 15-char codes: PROxxxxxxSSSSSS / PLS... / FRE...
+     * 2) Credit+Feature codes: EAD2-<P|L|F>-<CENTS>-<MASK_HEX>-<SERIAL6>-<SIG6>
+     */
     Activation activate(String raw) {
         String code = raw == null ? "" : raw.trim();
-        if (code.length() != CODE_LENGTH) return new Activation(false, null, "کد باید ۱۵ نویسه باشد.");
+        if (code.startsWith("EAD2-")) {
+            return activateV2(code);
+        }
+        if (code.length() != CODE_LENGTH) return new Activation(false, null, "کد باید ۱۵ نویسه یا با پیشوند EAD2- باشد.");
         for (int i = 0; i < code.length(); i++) {
             if (ALPHABET.indexOf(code.charAt(i)) < 0) return new Activation(false, null, "کد شامل نویسهٔ نامعتبر است.");
         }
@@ -191,51 +231,87 @@ final class Plans {
             return new Activation(false, null, "این کد برای این گوشی ساخته نشده یا نامعتبر است.");
         }
         if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
+        markUsed(code);
+        setTier(tier);
+        double defaultCredit = PRO.equals(tier) ? 5.0 : PLUS.equals(tier) ? 2.0 : 1.0;
+        prefs.edit().putFloat("credit_total", (float) defaultCredit).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+        return new Activation(true, tier, "سطح " + labelOf(tier) + " با اعتبار $" + String.format(Locale.US, "%.2f", defaultCredit) + " فعال شد.");
+    }
+
+    private Activation activateV2(String code) {
+        String[] parts = code.split("-");
+        if (parts.length != 6) return new Activation(false, null, "فرمت کد EAD2 نامعتبر است.");
+        String tCode = parts[1].toUpperCase(Locale.ROOT);
+        String tier = "P".equals(tCode) ? PRO : "L".equals(tCode) ? PLUS : "F".equals(tCode) ? FREE : null;
+        if (tier == null) return new Activation(false, null, "سطح داخل کد شناخته نشد.");
+        int cents;
+        int mask;
+        try {
+            cents = Integer.parseInt(parts[2]);
+            mask = Integer.parseInt(parts[3], 16);
+        } catch (NumberFormatException e) {
+            return new Activation(false, null, "مقدار اعتبار یا دسترسی نامعتبر است.");
+        }
+        String serial = parts[4];
+        String sig = parts[5];
+        String payload = tier + "|" + deviceCode() + "|" + cents + "|" + mask + "|" + serial;
+        if (!sig.equals(signRaw(payload))) {
+            return new Activation(false, null, "این کد برای این گوشی ساخته نشده یا نامعتبر است.");
+        }
+        if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
+        markUsed(code);
+        double creditUsd = Math.max(0.10, cents / 100.0);
+        prefs.edit()
+            .putString("tier", tier)
+            .putFloat("credit_total", (float) creditUsd)
+            .putFloat("credit_used", 0f)
+            .putInt("features", mask)
+            .apply();
+        return new Activation(true, tier,
+            "سطح " + labelOf(tier) + " با اعتبار $" + String.format(Locale.US, "%.2f", creditUsd) + " فعال شد.");
+    }
+
+    private void markUsed(String code) {
         Set<String> used = usedCodes();
         used.add(code);
         prefs.edit().putString("used", String.join(",", used)).apply();
-        setTier(tier);
-        return new Activation(true, tier, "سطح " + labelOf(tier) + " فعال شد.");
     }
 
     private Set<String> usedCodes() {
-        Set<String> set = new LinkedHashSet<>();
         String raw = prefs.getString("used", "");
-        for (String part : raw.split(",")) if (!part.isEmpty()) set.add(part);
-        return set;
+        if (raw.isEmpty()) return new HashSet<>();
+        return new HashSet<>(Arrays.asList(raw.split(",")));
     }
 
-    private static String tierFor(String part) {
-        if (PREFIX_FREE.equals(part)) return FREE;
-        if (PREFIX_PLUS.equals(part)) return PLUS;
-        if (PREFIX_PRO.equals(part)) return PRO;
+    private static String tierFor(String prefix) {
+        if (PREFIX_PRO.equals(prefix)) return PRO;
+        if (PREFIX_PLUS.equals(prefix)) return PLUS;
+        if (PREFIX_FREE.equals(prefix)) return FREE;
         return null;
     }
 
-    private static String labelOf(String tier) {
-        if (PRO.equals(tier)) return "پرو";
-        if (PLUS.equals(tier)) return "پلاس";
-        return "رایگان";
+    private String sign(String serial, String tier) {
+        return signRaw(tier + "|" + deviceCode() + "|" + serial);
     }
 
-    /** Six characters of the signature over tier, device code and serial. */
-    private String sign(String serial, String tier) {
+    private String signRaw(String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(salt.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] hash = mac.doFinal((tier + "|" + deviceCode() + "|" + serial).getBytes(StandardCharsets.UTF_8));
+            byte[] hash = mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
             return base62(hash, 6);
         } catch (Exception e) {
             return "000000";
         }
     }
 
-    private static String base62(byte[] hash, int length) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; sb.length() < length && i < hash.length; i++) {
-            sb.append(ALPHABET.charAt((hash[i] & 0xff) % ALPHABET.length()));
+    private static String base62(byte[] data, int length) {
+        StringBuilder out = new StringBuilder();
+        for (byte b : data) {
+            out.append(ALPHABET.charAt((b & 0xff) % 62));
+            if (out.length() >= length) break;
         }
-        while (sb.length() < length) sb.append('0');
-        return sb.toString();
+        while (out.length() < length) out.append('0');
+        return out.toString();
     }
 }

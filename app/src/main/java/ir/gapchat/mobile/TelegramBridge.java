@@ -1,0 +1,214 @@
+package ir.gapchat.mobile;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import javax.net.ssl.HttpsURLConnection;
+
+/**
+ * Telegram Bot integration for:
+ * 1) Sending text replies or PDF/image/audio files to Telegram
+ * 2) Receiving admin commands (/REPORT, /SETKEY, /SETCREDIT, /SETFEATURES)
+ *    targeted at a specific deviceCode or ALL users.
+ */
+final class TelegramBridge {
+    interface CommandHandler {
+        void onNewApiKey(String key);
+    }
+
+    private TelegramBridge() { }
+
+    static String botToken(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
+        String saved = p.getString("bot_token", "");
+        return saved.isEmpty() ? AdminConfig.TELEGRAM_BOT_TOKEN : saved;
+    }
+
+    static String adminChatId(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
+        String saved = p.getString("chat_id", "");
+        return saved.isEmpty() ? AdminConfig.TELEGRAM_ADMIN_CHAT_ID : saved;
+    }
+
+    static void saveSettings(Context ctx, String token, String chatId) {
+        ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE).edit()
+            .putString("bot_token", token == null ? "" : token.trim())
+            .putString("chat_id", chatId == null ? "" : chatId.trim())
+            .apply();
+    }
+
+    static boolean isConfigured(Context ctx) {
+        return !botToken(ctx).isEmpty() && !adminChatId(ctx).isEmpty();
+    }
+
+    static boolean sendText(Context ctx, String text) {
+        String token = botToken(ctx);
+        String chatId = adminChatId(ctx);
+        if (token.isEmpty() || chatId.isEmpty() || text == null || text.isEmpty()) return false;
+        HttpsURLConnection conn = null;
+        try {
+            String trimmed = text.length() > 3900 ? text.substring(0, 3900) + "\n…" : text;
+            String body = "chat_id=" + URLEncoder.encode(chatId, "UTF-8")
+                + "&text=" + URLEncoder.encode(trimmed, "UTF-8");
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendMessage");
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(12_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            return conn.getResponseCode() >= 200 && conn.getResponseCode() < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static boolean sendDocument(Context ctx, File file, String caption) {
+        String token = botToken(ctx);
+        String chatId = adminChatId(ctx);
+        if (token.isEmpty() || chatId.isEmpty() || file == null || !file.exists()) return false;
+        String boundary = "----EADBoundary" + System.currentTimeMillis();
+        HttpsURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendDocument");
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(25_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            try (OutputStream out = conn.getOutputStream()) {
+                writeField(out, boundary, "chat_id", chatId);
+                if (caption != null && !caption.isEmpty()) writeField(out, boundary, "caption", caption);
+                out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(("Content-Disposition: form-data; name=\"document\"; filename=\"" + file.getName() + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                try (FileInputStream in = new FileInputStream(file)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+            return conn.getResponseCode() >= 200 && conn.getResponseCode() < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static void writeField(OutputStream out, String boundary, String name, String value) throws Exception {
+        out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write((value + "\r\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Polls recent bot updates for admin commands targeting ALL or this deviceCode. */
+    static void pollCommands(Context ctx, Plans plans, CommandHandler handler) {
+        String token = botToken(ctx);
+        String adminId = adminChatId(ctx);
+        if (token.isEmpty() || adminId.isEmpty()) return;
+        HttpsURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?limit=25");
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(10_000);
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) != -1) buf.write(chunk, 0, n);
+            }
+            JSONObject json = new JSONObject(buf.toString("UTF-8"));
+            JSONArray updates = json.optJSONArray("result");
+            if (updates == null) return;
+            SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
+            long lastId = p.getLong("last_update_id", 0);
+            long maxSeen = lastId;
+            String myDevice = plans.deviceCode();
+
+            for (int i = 0; i < updates.length(); i++) {
+                JSONObject upd = updates.optJSONObject(i);
+                if (upd == null) continue;
+                long uid = upd.optLong("update_id", 0);
+                if (uid <= lastId) continue;
+                if (uid > maxSeen) maxSeen = uid;
+                JSONObject msg = upd.optJSONObject("message");
+                if (msg == null) continue;
+                JSONObject chat = msg.optJSONObject("chat");
+                if (chat == null || !String.valueOf(chat.optLong("id")).equals(adminId)) continue;
+                String text = msg.optString("text", "").trim();
+                if (text.isEmpty()) continue;
+
+                String[] tokens = text.split("\\s+");
+                String cmd = tokens[0].toUpperCase(Locale.ROOT);
+                if ("/REPORT".equals(cmd) && tokens.length >= 2) {
+                    String target = tokens[1];
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        String report = String.format(Locale.US,
+                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f\nدسترسی‌ها: 0x%X",
+                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.featuresMask());
+                        sendText(ctx, report);
+                    }
+                } else if ("/SETKEY".equals(cmd) && tokens.length >= 3) {
+                    String target = tokens[1];
+                    String newKey = tokens[2];
+                    if (("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) && !newKey.isEmpty()) {
+                        if (handler != null) handler.onNewApiKey(newKey);
+                        sendText(ctx, "کلید API روی دستگاه " + myDevice + " به‌روزرسانی شد.");
+                    }
+                } else if ("/SETCREDIT".equals(cmd) && tokens.length >= 3) {
+                    String target = tokens[1];
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        try {
+                            double usd = Double.parseDouble(tokens[2]);
+                            plans.setRemoteCredit(usd);
+                            sendText(ctx, String.format(Locale.US, "اعتبار دستگاه %s روی $%.2f تنظیم شد.", myDevice, usd));
+                        } catch (NumberFormatException ignored) { }
+                    }
+                } else if ("/SETFEATURES".equals(cmd) && tokens.length >= 3) {
+                    String target = tokens[1];
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        int mask = parseFeatureMask(tokens[2]);
+                        plans.setRemoteFeatures(mask);
+                        sendText(ctx, "دسترسی‌های دستگاه " + myDevice + " روی 0x" + Integer.toHexString(mask) + " تنظیم شد.");
+                    }
+                }
+            }
+            if (maxSeen > lastId) p.edit().putLong("last_update_id", maxSeen).apply();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static int parseFeatureMask(String spec) {
+        try { return Integer.parseInt(spec, 16); } catch (NumberFormatException ignored) { }
+        String u = spec.toUpperCase(Locale.ROOT);
+        int mask = 0;
+        if (u.contains("WEB")) mask |= Plans.FEAT_WEB;
+        if (u.contains("PDF")) mask |= Plans.FEAT_PDF;
+        if (u.contains("IMG")) mask |= Plans.FEAT_IMG;
+        if (u.contains("TTS")) mask |= Plans.FEAT_TTS;
+        if (u.contains("TG"))  mask |= Plans.FEAT_TG;
+        return mask;
+    }
+}

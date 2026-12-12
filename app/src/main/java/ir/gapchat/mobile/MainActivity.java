@@ -38,11 +38,11 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /**
- * GapGPT for Android. Modernized UI with LaTeX fixes, white-background
- * graphical charts, live web search toggle, and graphical audio player.
+ * GapGPT for Android with credit/feature licensing, smart web search,
+ * cost calculation, PDF export, Telegram bot sync/sharing, LaTeX, and smooth charts.
  */
 public final class MainActivity extends Activity {
-    private static final int PICK = 41, EXPORT = 42, IMPORT = 43;
+    private static final int PICK = 41, EXPORT = 42, IMPORT = 43, EXPORT_PDF = 44;
     private static final String BRACKET_OPEN = "\\[";
     private static final String BRACKET_CLOSE = "\\]";
     private static final String PAREN_OPEN = "\\(";
@@ -82,6 +82,7 @@ public final class MainActivity extends Activity {
     private Future<?> pending;
     private MediaPlayer player;
     private String playing = "";
+    private File pendingPdfFile;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
 
     private static final class Attachment {
@@ -106,6 +107,7 @@ public final class MainActivity extends Activity {
         key = vault.main();
         if (key.isEmpty()) {
             String bundled = bundledKey();
+            if (bundled.isEmpty()) bundled = AdminConfig.defaultApiKey();
             if (!bundled.isEmpty()) {
                 key = bundled;
                 try { vault.saveMain(bundled); } catch (Exception ignored) { }
@@ -124,6 +126,20 @@ public final class MainActivity extends Activity {
         controls();
         if (saved != null) input.setText(saved.getString("draft", ""));
         if (key.isEmpty() && model.isEmpty()) setStatus("برای شروع، کلید API و یک مدل را انتخاب کنید.");
+        pollTelegram();
+    }
+
+    private void pollTelegram() {
+        io.submit(() -> TelegramBridge.pollCommands(this, plans, newKey -> {
+            try {
+                vault.saveMain(newKey);
+                runOnUiThread(() -> {
+                    key = newKey;
+                    controls();
+                    setStatus("کلید API از تلگرام به‌روزرسانی شد.");
+                });
+            } catch (Exception ignored) { }
+        }));
     }
 
     private String bundledKey() {
@@ -307,10 +323,14 @@ public final class MainActivity extends Activity {
         webSearchButton.setGravity(Gravity.CENTER);
         webSearchButton.setPadding(dp(10), dp(7), dp(10), dp(7));
         webSearchButton.setOnClickListener(v -> {
+            if (!plans.hasFeature(Plans.FEAT_WEB)) {
+                setStatus("جستجوی وب در کد فعال‌سازی شما غیرفعال است.");
+                return;
+            }
             webSearch = !webSearch;
             getSharedPreferences("interface", MODE_PRIVATE).edit().putBoolean("web_search", webSearch).apply();
             updateWebSearchButton();
-            setStatus(webSearch ? "جستجوی زنده وب روشن شد." : "جستجوی وب خاموش شد.");
+            setStatus(webSearch ? "جستجوی وب روشن شد (در نیاز خودکار هم فعال است)." : "حالت هوشمند جستجوی وب فعال است.");
         });
         LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(-2, -2);
         webParams.setMarginStart(dp(5));
@@ -358,8 +378,9 @@ public final class MainActivity extends Activity {
 
     private void updateWebSearchButton() {
         if (webSearchButton == null) return;
-        webSearchButton.setBackground(webSearch ? fill(TEAL, 14) : outlined(BG, 14, LINE));
-        webSearchButton.setTextColor(webSearch ? WHITE : MUTED);
+        boolean enabled = plans.hasFeature(Plans.FEAT_WEB);
+        webSearchButton.setBackground((webSearch && enabled) ? fill(TEAL, 14) : outlined(BG, 14, LINE));
+        webSearchButton.setTextColor((webSearch && enabled) ? WHITE : MUTED);
     }
 
     private void applyLightBars(int attempt) {
@@ -391,20 +412,20 @@ public final class MainActivity extends Activity {
         drawerHead.setOnClickListener(v -> closeDrawer());
         drawer.addView(drawerHead);
 
-        LinearLayout planRow = row();
-        planRow.setBackground(fill(0xffeaf2ee, 9));
-        planRow.setPadding(dp(10), dp(6), dp(10), dp(6));
-        planLabel = label("سطح: " + plans.label(), 12f, true);
+        LinearLayout planRow = column();
+        planRow.setBackground(fill(0xffeaf2ee, 10));
+        planRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        planLabel = label("سطح: " + plans.label(), 12.5f, true);
         planLabel.setTextColor(TEAL);
-        planRow.addView(planLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        planUsage = label(plans.remaining() + " از " + plans.limit() + " درخواست (" + plans.windowHours() + " ساعته)", 11f, false);
+        planRow.addView(planLabel);
+        planUsage = label("", 11f, false);
         planUsage.setTextColor(MUTED);
         planRow.addView(planUsage);
-        drawer.addView(planRow);
+        drawer.addView(planRow, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout recallRow = row();
         recallRow.setBackground(fill(0xffedf3ef, 9));
-        recallRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        recallRow.setPadding(dp(10), dp(6), dp(10), dp(6));
         TextView recallLabel = label("استفاده از چت‌های دیگر", 12.5f, false);
         recallLabel.setTextColor(0xff374b42);
         recallRow.addView(recallLabel, new LinearLayout.LayoutParams(0, -2, 1));
@@ -412,12 +433,16 @@ public final class MainActivity extends Activity {
         toggle.setChecked(getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", false));
         toggle.setOnCheckedChangeListener((view, checked) -> getSharedPreferences("interface", MODE_PRIVATE).edit().putBoolean("recall", checked).apply());
         recallRow.addView(toggle);
-        drawer.addView(recallRow, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams recallLp = new LinearLayout.LayoutParams(-1, -2);
+        recallLp.topMargin = dp(6);
+        drawer.addView(recallRow, recallLp);
 
         LinearLayout heading = row();
+        heading.setPadding(0, dp(8), 0, dp(4));
         TextView headingLabel = label("گفت‌وگوها", 13.5f, true);
         heading.addView(headingLabel, new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(button("آرشیو", false, v -> { archivedView = !archivedView; refreshChatList(); }));
+        heading.addView(button("تلگرام", false, v -> { closeDrawer(); telegramDialog(); }));
         heading.addView(button("فعال‌سازی", false, v -> { closeDrawer(); activateDialog(""); }));
         drawer.addView(heading);
 
@@ -434,6 +459,8 @@ public final class MainActivity extends Activity {
     }
 
     private void openDrawer() {
+        pollTelegram();
+        controls();
         drawerOverlay.setVisibility(View.VISIBLE);
         drawer.animate().translationX(0).setDuration(180).start();
     }
@@ -441,6 +468,38 @@ public final class MainActivity extends Activity {
     private void closeDrawer() {
         drawerOverlay.setVisibility(View.GONE);
         drawer.animate().translationX(getResources().getDisplayMetrics().widthPixels).setDuration(180).start();
+    }
+
+    private void telegramDialog() {
+        LinearLayout panel = column();
+        panel.setPadding(dp(18), dp(10), dp(18), dp(8));
+        panel.addView(label("توکن ربات تلگرام:", 12, true));
+        EditText tokenField = new EditText(this);
+        tokenField.setTypeface(regular);
+        tokenField.setTextDirection(View.TEXT_DIRECTION_LTR);
+        tokenField.setHint("123456:ABC-DEF...");
+        tokenField.setText(TelegramBridge.botToken(this));
+        panel.addView(tokenField);
+
+        panel.addView(label("شناسه چت ادمین (Chat ID):", 12, true));
+        EditText chatField = new EditText(this);
+        chatField.setTypeface(regular);
+        chatField.setTextDirection(View.TEXT_DIRECTION_LTR);
+        chatField.setHint("مثلاً 123456789");
+        chatField.setText(TelegramBridge.adminChatId(this));
+        panel.addView(chatField);
+
+        TextView note = label("با ذخیره این بخش، ارسال به تلگرام و دریافت دستورات /SETKEY، /SETCREDIT، /SETFEATURES و /REPORT فعال می‌شود.", 11f, false);
+        note.setTextColor(MUTED);
+        panel.addView(note);
+
+        new AlertDialog.Builder(this).setTitle("تنظیمات تلگرام").setView(panel)
+            .setNegativeButton("بستن", null)
+            .setPositiveButton("ذخیره و همگام‌سازی", (d, w) -> {
+                TelegramBridge.saveSettings(this, tokenField.getText().toString(), chatField.getText().toString());
+                pollTelegram();
+                setStatus("تنظیمات تلگرام ذخیره شد.");
+            }).show();
     }
 
     private void refreshChatList() {
@@ -469,30 +528,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- models
-
     private String sortMode = "kind", kindFilter = "", providerFilter = "", catalogPick = "";
     private AlertDialog modelsDialog;
     private boolean activeModelsOpen = false;
-
-    private void refreshModels() {
-        if (key.isEmpty()) { keyDialog(); return; }
-        setStatus("در حال به‌روزرسانی فهرست مدل‌ها…");
-        io.submit(() -> {
-            try {
-                List<String> available = new GapApi.Call().models(key);
-                models.mergeCatalog(available);
-                final int count = available.size();
-                runOnUiThread(() -> {
-                    if (isDestroyed()) return;
-                    setStatus(count > 0 ? count + " مدل برای این کلید در دسترس است." : "مدلی از سرویس برنگشت.");
-                    if (modelsDialog != null && modelsDialog.isShowing()) showModels();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> { if (!isDestroyed()) setStatus("به‌روزرسانی فهرست مدل‌ها ممکن نشد."); });
-            }
-        });
-    }
 
     private void showModels() {
         if (modelsDialog != null && modelsDialog.isShowing()) modelsDialog.dismiss();
@@ -507,9 +545,10 @@ public final class MainActivity extends Activity {
         panel.addView(head);
 
         LinearLayout keyRow = row();
-        keyRow.addView(label(vault.hasMain()
+        keyRow.addView(label(vault.hasMain() || !key.isEmpty()
             ? "کلید API ذخیره شده است و همهٔ مدل‌ها از آن استفاده می‌کنند."
-            : "هنوز کلیدی ذخیره نشده؛ کلید فقط یک‌بار پرسیده می‌شود.", 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
+            : "هنوز کلیدی ذخیره نشده است.", 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
+        keyRow.addView(button("کلید", false, v -> keyDialog()));
         panel.addView(keyRow);
 
         LinearLayout activeHead = row();
@@ -534,7 +573,7 @@ public final class MainActivity extends Activity {
             TextView tag = label(GapApi.kind(name).equals("image") ? "تصویر" : GapApi.kind(name).equals("audio") ? "گفتار" : "متنی", 10.5f, false);
             tag.setTextColor(MUTED);
             line.addView(tag);
-            ImageButton remove = icon(R.drawable.ic_close, "بازگرداندن " + name + " به فهرست", v -> {
+            ImageButton remove = icon(R.drawable.ic_close, "حذف " + name, v -> {
                 models.remove(name);
                 if (name.equals(model)) model = "";
                 showModels();
@@ -625,10 +664,7 @@ public final class MainActivity extends Activity {
 
     private void chooseCatalog() {
         List<String> list = plans.allowedModels(models.filtered(kindFilter, providerFilter, sortMode));
-        if (list.isEmpty()) {
-            setStatus("مدلی با این فیلترها برای افزودن نیست.");
-            return;
-        }
+        if (list.isEmpty()) { setStatus("مدلی با این فیلترها برای افزودن نیست."); return; }
         String[] labels = list.toArray(new String[0]);
         new AlertDialog.Builder(this).setTitle("یک مدل انتخاب کنید").setItems(labels, (dialog, which) -> {
             catalogPick = labels[which];
@@ -659,7 +695,7 @@ public final class MainActivity extends Activity {
     private void selectModel(String name) {
         if (name == null || name.isEmpty()) return;
         model = name;
-        key = vault.main();
+        if (key.isEmpty()) key = vault.main();
         getSharedPreferences("interface", MODE_PRIVATE).edit().putString("model", model).apply();
         controls();
     }
@@ -668,7 +704,7 @@ public final class MainActivity extends Activity {
         LinearLayout panel = column();
         panel.setPadding(dp(18), dp(8), dp(18), dp(8));
         TextView intro = label(message.isEmpty()
-            ? "برای فعال‌سازی سطح پلاس یا پرو، کد دریافتی را وارد کنید."
+            ? "کد فعال‌سازی دریافتی (پرو، پلاس یا کد اعتبار دلاری EAD2) را وارد کنید."
             : message, 12.5f, false);
         panel.addView(intro);
         LinearLayout deviceRow = row();
@@ -681,20 +717,17 @@ public final class MainActivity extends Activity {
             setStatus("کد دستگاه کپی شد.");
         }));
         panel.addView(deviceRow);
-        TextView deviceHint = label("این کد دستگاه را برای سازندهٔ کدها بفرستید تا کد مخصوص همین گوشی ساخته شود.", 11f, false);
-        deviceHint.setTextColor(MUTED);
-        panel.addView(deviceHint);
         EditText field = new EditText(this);
         field.setTypeface(regular);
-        field.setHint("EAD-PLUS-XXXXXXXX-00");
+        field.setHint("کد فعال‌سازی…");
         field.setTextDirection(View.TEXT_DIRECTION_LTR);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
         panel.addView(field);
         TextView feedback = label("", 12, false);
         feedback.setTextColor(MUTED);
         panel.addView(feedback);
-        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی").setView(panel)
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی و اعتبار").setView(panel)
             .setNegativeButton("بستن", null).setPositiveButton("فعال کن", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -704,23 +737,14 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             List<String> allowed = plans.allowedModels(models.activeSorted());
             if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
+            updateWebSearchButton();
             controls();
             refreshChatList();
-            setStatus("سطح " + plans.label() + " فعال شد.");
+            setStatus(result.message);
+            io.submit(() -> TelegramBridge.sendText(this,
+                String.format(Locale.US, "فعال‌سازی جدید\nدستگاه: %s\nسطح: %s\nاعتبار: $%.2f",
+                    plans.deviceCode(), plans.label(), plans.totalUsd())));
         });
-    }
-
-    private void showKeys() {
-        LinearLayout panel = column();
-        panel.setPadding(dp(14), dp(6), dp(14), dp(8));
-        panel.addView(label("کلید اصلی", 12, true));
-        panel.addView(label(vault.hasMain() ? "•••••••• (ذخیره‌شده)" : "هنوز کلیدی ذخیره نشده", 11.5f, false));
-        Button change = button(vault.hasMain() ? "تغییر کلید اصلی" : "افزودن کلید اصلی", false, v -> keyDialog());
-        panel.addView(change);
-        TextView note = label("همهٔ مدل‌ها با همین کلید کار می‌کنند؛ کلید یک‌بار وارد می‌شود و دیگر پرسیده نمی‌شود.", 11f, false);
-        note.setTextColor(MUTED);
-        panel.addView(note);
-        new AlertDialog.Builder(this).setTitle("کلیدهای API").setView(panel).setNegativeButton("بستن", null).show();
     }
 
     private void keyDialog() {
@@ -772,24 +796,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void extraKeyDialog() {
-        LinearLayout panel = column();
-        panel.setPadding(dp(20), dp(10), dp(20), dp(10));
-        EditText field = new EditText(this);
-        field.setTypeface(regular);
-        field.setHint("کلید دیگر");
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        field.setTextDirection(View.TEXT_DIRECTION_LTR);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2048)});
-        panel.addView(field);
-        new AlertDialog.Builder(this).setTitle("کلید دیگر").setView(panel)
-            .setNegativeButton("انصراف", null)
-            .setPositiveButton("ذخیره", (dialog, which) -> {
-                try { vault.addSecondary(field.getText().toString().trim()); } catch (Exception ignored) { }
-                showKeys();
-            }).show();
-    }
-
     private void chatMenu(Archive.Chat item) {
         String[] actions = {"تغییر نام", item.pinned ? "برداشتن سنجاق" : "سنجاق کردن", item.archived ? "بازگرداندن به تاریخچه" : "انتقال به آرشیو", "حذف گفت‌وگو"};
         new AlertDialog.Builder(this).setTitle(item.title).setItems(actions, (dialog, which) -> {
@@ -822,16 +828,6 @@ public final class MainActivity extends Activity {
                     }).show();
             }
         }).setNegativeButton("بستن", null).show();
-    }
-
-    // ----------------------------------------------------------- attachments
-
-    private void importArchive() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.setType("*/*");
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        try { startActivityForResult(intent, IMPORT); }
-        catch (android.content.ActivityNotFoundException e) { setStatus("فایل‌گزین روی دستگاه موجود نیست."); }
     }
 
     private Bitmap decodeThumbnail(Uri uri) {
@@ -874,39 +870,25 @@ public final class MainActivity extends Activity {
                 uris.add(data.getData());
             }
             for (Uri uri : uris) addAttachment(uri);
-        } else if (request == IMPORT && result == RESULT_OK && data != null && data.getData() != null) {
-            final Uri uri = data.getData();
-            setStatus("در حال انتقال آرشیو دسکتاپ…");
+        } else if (request == EXPORT_PDF && result == RESULT_OK && data != null && data.getData() != null && pendingPdfFile != null) {
+            final File src = pendingPdfFile;
+            pendingPdfFile = null;
             io.submit(() -> {
-                int count = 0;
-                try {
-                    File temp = new File(getCacheDir(), "desktop-archive.sqlite3");
-                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(temp)) {
-                        if (in == null) throw new IOException("archive");
-                        byte[] chunk = new byte[32768];
-                        int n;
-                        while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
-                    }
-                    android.database.sqlite.SQLiteDatabase source = android.database.sqlite.SQLiteDatabase
-                        .openDatabase(temp.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
-                    count = archive.importDesktop(source);
-                    source.close();
+                try (InputStream in = new FileInputStream(src); OutputStream out = getContentResolver().openOutputStream(data.getData(), "w")) {
+                    if (out == null) throw new IOException("Output");
+                    byte[] chunk = new byte[32768];
+                    int n;
+                    while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
+                    runOnUiThread(() -> { if (!isDestroyed()) setStatus("فایل PDF ذخیره شد."); });
                 } catch (Exception e) {
-                    runOnUiThread(() -> { if (!isDestroyed()) setStatus("انتقال آرشیو ممکن نشد."); });
-                    return;
+                    runOnUiThread(() -> { if (!isDestroyed()) setStatus("ذخیرهٔ PDF ممکن نشد."); });
                 }
-                final int total = count;
-                runOnUiThread(() -> {
-                    if (isDestroyed()) return;
-                    refreshChatList();
-                    setStatus(total > 0 ? total + " نوبت از آرشیو دسکتاپ منتقل شد." : "در آرشیو دسکتاپ نوبتی پیدا نشد.");
-                });
             });
-        } else if (request == EXPORT && !exportFile.isEmpty()) {
+        } else if (request == EXPORT && !exportFile.isEmpty() && result == RESULT_OK && data != null && data.getData() != null) {
             final String name = exportFile;
             exportFile = "";
             io.submit(() -> {
-                try (InputStream in = new FileInputStream(new File(archive.folder, name)); OutputStream out = getContentResolver().openOutputStream(data == null ? null : data.getData(), "w")) {
+                try (InputStream in = new FileInputStream(new File(archive.folder, name)); OutputStream out = getContentResolver().openOutputStream(data.getData(), "w")) {
                     if (out == null) throw new IOException("Output");
                     byte[] chunk = new byte[32768];
                     int n;
@@ -1002,18 +984,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------------ send
-
     private void send() {
         if (call != null) return;
         if (key.isEmpty()) { keyDialog(); return; }
         if (model.isEmpty()) { showModels(); return; }
-        if (!plans.canUse(model)) { activateDialog("این مدل در سطح " + plans.label() + " در دسترس نیست."); return; }
-        if (!plans.consume()) { activateDialog("سقف درخواست روزانهٔ سطح " + plans.label() + " پر شده است."); return; }
+        if (!plans.canUse(model)) { activateDialog("این مدل یا قابلیت در کد فعال‌سازی شما مجاز نیست."); return; }
+        if (plans.remainingUsd() <= 0.0001) { activateDialog("اعتبار دلاری شما به پایان رسیده است."); return; }
+        if (!plans.consume()) { activateDialog("سقف درخواست دورهٔ فعلی پر شده است."); return; }
+
         String prompt = input.getText().toString().trim();
         final List<Attachment> files = new ArrayList<>(attachments);
         if (prompt.isEmpty() && files.isEmpty()) return;
-        if (!files.isEmpty() && !GapApi.usesAttachments(model)) { setStatus("این مدل فقط متن می‌پذیرند؛ پیوست‌ها را حذف کنید."); return; }
+        if (!files.isEmpty() && !GapApi.usesAttachments(model)) { setStatus("این مدل فقط متن می‌پذیرد؛ پیوست‌ها را حذف کنید."); return; }
         final String finalPrompt = prompt.isEmpty()
             ? (files.size() > 1 ? "لطفاً پیوست‌ها را بررسی کن." : "لطفاً فایل پیوست را بررسی کن.")
             : prompt;
@@ -1033,7 +1015,8 @@ public final class MainActivity extends Activity {
         call = current;
         controls();
         final String usedModel = model;
-        final boolean useWeb = webSearch;
+        final boolean shouldSearch = plans.hasFeature(Plans.FEAT_WEB) && (webSearch || AdminConfig.needsWebSearch(finalPrompt));
+
         pending = io.submit(() -> {
             try {
                 List<GapApi.Part> parts = new ArrayList<>();
@@ -1047,8 +1030,8 @@ public final class MainActivity extends Activity {
                         parts.add(GapApi.Part.text("Attached document (" + file.name + "):\n" + extracted.text));
                     }
                 }
-                if (useWeb && GapApi.usesAttachments(usedModel)) {
-                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال جستجو در وب…"); });
+                if (shouldSearch && GapApi.usesAttachments(usedModel)) {
+                    runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال جستجوی هوشمند در وب…"); });
                     String webResults = WebSearch.search(finalPrompt);
                     if (!webResults.isEmpty()) parts.add(GapApi.Part.text(webResults));
                     runOnUiThread(() -> { if (!isDestroyed() && call == current) setStatus("در حال پاسخ دادن…"); });
@@ -1056,6 +1039,8 @@ public final class MainActivity extends Activity {
                 boolean recall = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", false);
                 List<JSONObject> context = archive.context(chat, finalPrompt, recall, 72000);
                 GapApi.Reply reply = current.send(usedModel, finalPrompt, context, parts, key);
+                double costUsd = plans.recordUsage(usedModel, reply.promptTokens, reply.completionTokens);
+
                 StringBuilder answer = new StringBuilder(reply.text);
                 for (String source : reply.sources) {
                     if (answer.length() > 0) answer.append("\n\n");
@@ -1089,7 +1074,8 @@ public final class MainActivity extends Activity {
                     controls();
                     render(null, "");
                     refreshChatList();
-                    setStatus(truncated ? "پاسخ ناقص است؛ ادامه از سرویس دریافت نشد." : "");
+                    String costMsg = String.format(Locale.US, "هزینه: $%.4f  |  باقی‌مانده: $%.3f", costUsd, plans.remainingUsd());
+                    setStatus(truncated ? "پاسخ ناقص است. " + costMsg : costMsg);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -1150,8 +1136,6 @@ public final class MainActivity extends Activity {
         setStatus("درخواست متوقف شد.");
     }
 
-    // ---------------------------------------------------------------- render
-
     private void render(String pendingPrompt, String pendingAttachment) {
         transcript.removeAllViews();
         List<Archive.Turn> turns;
@@ -1165,7 +1149,7 @@ public final class MainActivity extends Activity {
             welcome.setGravity(Gravity.CENTER);
             welcome.setTextColor(0xff1b3328);
             hero.addView(welcome);
-            TextView hint = label("مدل دلخواهتان را انتخاب کنید، در صورت نیاز «وب» را روشن کنید و پیام بنویسید.", 13f, false);
+            TextView hint = label("مدل دلخواهتان را انتخاب کنید و پیام بنویسید؛ سرچ هوشمند وب و خروجی PDF آماده است.", 13f, false);
             hint.setGravity(Gravity.CENTER);
             hint.setTextColor(MUTED);
             hint.setPadding(0, dp(6), 0, 0);
@@ -1195,12 +1179,19 @@ public final class MainActivity extends Activity {
         who.setTextColor(TEAL);
         header.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
         if (!user && text != null && !text.trim().isEmpty()) {
-            TextView copyBtn = label("کپی", 10.5f, true);
-            copyBtn.setTextColor(MUTED);
-            copyBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
-            copyBtn.setBackground(outlined(BG, 8, LINE));
-            copyBtn.setOnClickListener(v -> copyText(text));
-            header.addView(copyBtn);
+            header.addView(pillAction("کپی", v -> copyText(text)));
+            if (plans.hasFeature(Plans.FEAT_PDF)) {
+                TextView pdfBtn = pillAction("PDF", v -> exportReplyPdf(text));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                lp.setMarginStart(dp(4));
+                header.addView(pdfBtn, lp);
+            }
+            if (plans.hasFeature(Plans.FEAT_TG)) {
+                TextView tgBtn = pillAction("تلگرام", v -> shareToTelegram(text, file));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                lp.setMarginStart(dp(4));
+                header.addView(tgBtn, lp);
+            }
         }
         card.addView(header);
 
@@ -1209,6 +1200,59 @@ public final class MainActivity extends Activity {
         }
         if (text != null && !text.isEmpty()) addRich(card, text);
         if (file != null && !file.isEmpty()) addMedia(card, file, mime == null ? "" : mime);
+    }
+
+    private TextView pillAction(String title, View.OnClickListener click) {
+        TextView btn = label(title, 10.5f, true);
+        btn.setTextColor(TEAL);
+        btn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        btn.setBackground(outlined(BG, 8, LINE));
+        btn.setOnClickListener(click);
+        return btn;
+    }
+
+    private void exportReplyPdf(String text) {
+        setStatus("در حال ساخت فایل PDF…");
+        io.submit(() -> {
+            try {
+                File pdf = PdfExporter.exportReply(this, archive.folder, "گزارش EAD", text, regular);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    pendingPdfFile = pdf;
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/pdf");
+                    intent.putExtra(Intent.EXTRA_TITLE, pdf.getName());
+                    try { startActivityForResult(intent, EXPORT_PDF); }
+                    catch (Exception e) { setStatus("PDF در حافظه برنامه ساخته شد: " + pdf.getName()); }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> setStatus("ساخت PDF ممکن نشد."));
+            }
+        });
+    }
+
+    private void shareToTelegram(String text, String mediaFile) {
+        if (TelegramBridge.isConfigured(this)) {
+            setStatus("در حال ارسال به ربات تلگرام…");
+            io.submit(() -> {
+                boolean ok = (mediaFile != null && !mediaFile.isEmpty())
+                    ? TelegramBridge.sendDocument(this, new File(archive.folder, mediaFile), text)
+                    : TelegramBridge.sendText(this, text);
+                runOnUiThread(() -> setStatus(ok ? "به تلگرام ارسال شد." : "ارسال به ربات تلگرام ناموفق بود."));
+            });
+            return;
+        }
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.setType("text/plain");
+        sendIntent.putExtra(Intent.EXTRA_TEXT, Markdown.plain(text));
+        sendIntent.setPackage("org.telegram.messenger");
+        try { startActivity(sendIntent); }
+        catch (Exception e) {
+            sendIntent.setPackage(null);
+            try { startActivity(Intent.createChooser(sendIntent, "ارسال به تلگرام")); }
+            catch (Exception ignored) { setStatus("برنامه تلگرام پیدا نشد."); }
+        }
     }
 
     private void copyText(String text) {
@@ -1298,7 +1342,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** Finds the start of an inline formula: either $...$ (same line) or \(...\). */
     private static int inlineMathStart(String text) {
         int dollar = -1;
         for (int i = 0; i < text.length(); i++) {
@@ -1399,15 +1442,16 @@ public final class MainActivity extends Activity {
         attachButton.setEnabled(!busy && GapApi.usesAttachments(model));
         attachButton.setAlpha(attachButton.isEnabled() ? 1f : .4f);
         if (webSearchButton != null) {
-            webSearchButton.setEnabled(!busy && GapApi.usesAttachments(model));
+            webSearchButton.setEnabled(!busy && GapApi.usesAttachments(model) && plans.hasFeature(Plans.FEAT_WEB));
             webSearchButton.setAlpha(webSearchButton.isEnabled() ? 1f : .45f);
         }
         boolean hasContent = !input.getText().toString().trim().isEmpty() || !attachments.isEmpty();
         sendButton.setEnabled(busy || (!busy && hasContent && !model.isEmpty()));
         sendButton.setAlpha(sendButton.isEnabled() ? 1f : .45f);
         if (planLabel != null) {
-            planLabel.setText("سطح: " + plans.label());
-            planUsage.setText(plans.remaining() + " از " + plans.limit() + " درخواست (" + plans.windowHours() + " ساعته)");
+            planLabel.setText(String.format(Locale.US, "سطح: %s  ·  اعتبار: $%.2f", plans.label(), plans.remainingUsd()));
+            planUsage.setText(String.format(Locale.US, "مصرف: $%.3f از $%.2f  |  %d درخواست (%d ساعته)",
+                plans.usedUsd(), plans.totalUsd(), plans.remaining(), plans.windowHours()));
         }
         sendButton.setImageResource(busy ? R.drawable.ic_stop : R.drawable.ic_send);
         sendButton.setContentDescription(busy ? "توقف درخواست" : "ارسال پیام");

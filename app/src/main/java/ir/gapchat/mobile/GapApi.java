@@ -17,7 +17,7 @@ import java.util.Locale;
 import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Android port of the GapGPT endpoints, kept in step with the desktop client. */
+/** Android port of the GapGPT endpoints, with token usage tracking for cost calculation. */
 final class GapApi {
     private static final String[] HOSTS = {"https://api.gapgpt.ir", "https://api.gapapi.com"};
     static final int MAX_MEDIA = 20 * 1024 * 1024;
@@ -78,7 +78,6 @@ final class GapApi {
         return out.toByteArray();
     }
 
-    /** One attachment part, either plain text or an inline image. */
     static final class Part {
         final boolean image;
         final String text;
@@ -93,6 +92,8 @@ final class GapApi {
         String media = "";
         byte[] data;
         boolean truncated;
+        int promptTokens;
+        int completionTokens;
         final List<String> sources = new ArrayList<>();
     }
 
@@ -151,7 +152,7 @@ final class GapApi {
             byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
             for (int i = 0; i < HOSTS.length; i++) {
                 try { return request(HOSTS[i] + path, key, body, limit); }
-                catch (HttpError e) { if (i > 0 || e.status != 404 || e.missingModel()) throw e; }
+                catch (HttpError e) { if (i > 0 || (e.status != 404 && e.status != 503) || e.missingModel()) throw e; }
             }
             throw new IOException("no host");
         }
@@ -168,7 +169,6 @@ final class GapApi {
             throw new IOException("no host");
         }
 
-        /** Lists the models the given key can use; used to validate a key. */
         List<String> models(String key) throws Exception {
             JSONObject result = get("/v1/models", key);
             JSONArray data = result.optJSONArray("data");
@@ -197,7 +197,7 @@ final class GapApi {
             JSONObject user = new JSONObject();
             user.put("role", "user");
             boolean hasImage = false;
-            for (Part part : parts) if (part.image) hasImage = true;
+            if (parts != null) for (Part part : parts) if (part.image) hasImage = true;
             if (parts == null || parts.isEmpty()) {
                 user.put("content", prompt == null ? "" : prompt);
             } else if (hasImage) {
@@ -236,6 +236,8 @@ final class GapApi {
             List<String> sources = new ArrayList<>();
             boolean hitLimit = false;
             boolean retriedEmpty = false;
+            int totalPromptTokens = 0;
+            int totalCompletionTokens = 0;
             for (int attempt = 0; attempt <= 3; attempt++) {
                 List<JSONObject> request = new ArrayList<>(messages);
                 if (!text.trim().isEmpty()) {
@@ -258,6 +260,8 @@ final class GapApi {
                 List<String> newSources = new ArrayList<>();
                 for (String source : partsResult[1].split("\\n")) if (!source.isEmpty()) newSources.add(source);
                 boolean chunkLimit = "1".equals(partsResult[2]);
+                try { totalPromptTokens += Integer.parseInt(partsResult[3]); } catch (Exception ignored) { }
+                try { totalCompletionTokens += Integer.parseInt(partsResult[4]); } catch (Exception ignored) { }
                 String combined = joinContinuation(text, chunk);
                 if (attempt > 0 && combined.trim().equals(text.trim()) && newSources.isEmpty()) break;
                 text = combined;
@@ -269,6 +273,8 @@ final class GapApi {
             reply.text = text;
             reply.sources.addAll(sources);
             reply.truncated = hitLimit;
+            reply.promptTokens = totalPromptTokens > 0 ? totalPromptTokens : Math.max(10, (prompt == null ? 0 : prompt.length()) / 3);
+            reply.completionTokens = totalCompletionTokens > 0 ? totalCompletionTokens : Math.max(10, text.length() / 3);
             if (text.trim().isEmpty() && sources.isEmpty()) throw new IOException("empty");
             return reply;
         }
@@ -362,7 +368,6 @@ final class GapApi {
         return object;
     }
 
-    /** Returns text, sources and whether the answer hit the output limit. */
     private static String[] completionParts(JSONObject result) throws IOException {
         JSONArray choices = result.optJSONArray("choices");
         if (choices == null || choices.length() == 0) throw new IOException("no choice");
@@ -403,10 +408,16 @@ final class GapApi {
         String nativeReason = choice.optString("native_finish_reason", "").toLowerCase(Locale.ROOT);
         boolean hitLimit = LENGTH_REASONS.contains(reason) || LENGTH_REASONS.contains(nativeReason);
         JSONObject usage = result.optJSONObject("usage");
-        if (usage != null && usage.optInt("completion_tokens", -1) == 2048) {
-            hitLimit = hitLimit || reason.isEmpty() || (reason.equals("stop") && text.trim().isEmpty() && sources.isEmpty());
+        int promptTok = 0;
+        int completionTok = 0;
+        if (usage != null) {
+            promptTok = usage.optInt("prompt_tokens", 0);
+            completionTok = usage.optInt("completion_tokens", 0);
+            if (completionTok == 2048) {
+                hitLimit = hitLimit || reason.isEmpty() || (reason.equals("stop") && text.trim().isEmpty() && sources.isEmpty());
+            }
         }
-        return new String[]{text, String.join("\n", sources), hitLimit ? "1" : "0"};
+        return new String[]{text, String.join("\n", sources), hitLimit ? "1" : "0", String.valueOf(promptTok), String.valueOf(completionTok)};
     }
 
     private static String imageSource(JSONObject part) {
@@ -420,7 +431,6 @@ final class GapApi {
         return null;
     }
 
-    /** Joins a continuation without repeating text the model already produced. */
     static String joinContinuation(String answer, String continuation) {
         if (answer == null || answer.trim().isEmpty()) return continuation == null ? "" : continuation;
         if (continuation == null || continuation.trim().isEmpty()) return answer;
