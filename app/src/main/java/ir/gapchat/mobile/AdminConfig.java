@@ -41,7 +41,7 @@ final class AdminConfig {
         PRICING_PER_1M.put("claude-3-7-sonnet", new double[]{3.00, 15.00});
     }
 
-    static final double COST_MARKUP = 1.25; // +25% billed usage over actual token cost
+    static final double COST_MARKUP = 2.5; // 2.5x billed usage over base token estimate
 
     static double estimateCostUsd(String model, int promptTokens, int completionTokens, String kind) {
         double base;
