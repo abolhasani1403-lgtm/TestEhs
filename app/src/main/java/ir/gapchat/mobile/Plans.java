@@ -82,6 +82,8 @@ final class Plans {
         }
     }
 
+    boolean isActivated() { return prefs.getBoolean("activated", false); }
+
     String tier() { return prefs.getString("tier", FREE); }
     void setTier(String tier) { prefs.edit().putString("tier", tier).apply(); }
 
@@ -127,7 +129,7 @@ final class Plans {
     boolean hasFeature(int flag) { return (featuresMask() & flag) != 0; }
 
     void setRemoteCredit(double requestedUsd) {
-        prefs.edit().putFloat("credit_total", (float) Math.max(0.0, requestedUsd)).putFloat("credit_used", 0f).apply();
+        prefs.edit().putBoolean("activated", true).putFloat("credit_total", (float) Math.max(0.0, requestedUsd)).putFloat("credit_used", 0f).apply();
     }
 
     void setRemoteFeatures(int mask) {
@@ -214,7 +216,7 @@ final class Plans {
         markUsed(code);
         setTier(tier);
         double defaultRequested = PRO.equals(tier) ? 4.0 : PLUS.equals(tier) ? 2.0 : 1.0;
-        prefs.edit().putFloat("credit_total", (float) defaultRequested).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+        prefs.edit().putBoolean("activated", true).putFloat("credit_total", (float) defaultRequested).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
         return new Activation(true, tier, "طرح " + labelOf(tier) + " فعال شد.");
     }
 
@@ -242,6 +244,7 @@ final class Plans {
         markUsed(code);
         double requestedUsd = Math.max(0.10, cents / 100.0);
         prefs.edit()
+            .putBoolean("activated", true)
             .putString("tier", tier)
             .putFloat("credit_total", (float) requestedUsd)
             .putFloat("credit_used", 0f)

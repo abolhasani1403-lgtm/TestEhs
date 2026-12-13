@@ -134,19 +134,23 @@ public final class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences("interface", MODE_PRIVATE);
         if (!prefs.contains("recall")) prefs.edit().putBoolean("recall", true).apply();
         webSearch = prefs.getBoolean("web_search", false);
-        List<String> active = plans.allowedModels(models.activeSorted());
-        if (active.isEmpty()) {
-            for (String candidate : plans.allowedModels(models.filtered("text", "", "kind"))) {
-                models.add(candidate);
-                if (plans.allowedModels(models.activeSorted()).size() >= 2) break;
+        if (!plans.isActivated()) {
+            model = GapApi.DEFAULT_MODEL;
+        } else {
+            List<String> active = plans.allowedModels(models.activeSorted());
+            if (active.isEmpty()) {
+                for (String candidate : plans.allowedModels(models.filtered("text", "", "kind"))) {
+                    models.add(candidate);
+                    if (plans.allowedModels(models.activeSorted()).size() >= 2) break;
+                }
+                active = plans.allowedModels(models.activeSorted());
             }
-            active = plans.allowedModels(models.activeSorted());
+            String savedModel = prefs.getString("model", "");
+            if (savedModel.isEmpty() || !active.contains(savedModel) || !plans.canUse(savedModel)) {
+                savedModel = active.isEmpty() ? "" : active.get(0);
+            }
+            model = savedModel;
         }
-        String savedModel = prefs.getString("model", "");
-        if (savedModel.isEmpty() || !active.contains(savedModel) || !plans.canUse(savedModel)) {
-            savedModel = active.isEmpty() ? "" : active.get(0);
-        }
-        model = savedModel;
         chat = 0;
         prefs.edit().putLong("chat", 0).apply();
         build();
@@ -178,6 +182,13 @@ public final class MainActivity extends Activity {
                         activeActivationDialog = null;
                     }
                     List<String> allowed = plans.allowedModels(models.activeSorted());
+                    if (allowed.isEmpty()) {
+                        for (String candidate : plans.allowedModels(models.filtered("text", "", "kind"))) {
+                            models.add(candidate);
+                            if (plans.allowedModels(models.activeSorted()).size() >= 2) break;
+                        }
+                        allowed = plans.allowedModels(models.activeSorted());
+                    }
                     if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
                     updateWebSearchButton();
                     controls();
@@ -752,19 +763,19 @@ public final class MainActivity extends Activity {
         tierGroup.setOrientation(RadioGroup.VERTICAL);
         RadioButton rbBase = new RadioButton(this);
         rbBase.setId(View.generateViewId());
-        rbBase.setText("طرح پایه (پیش‌فرض ۱ دلار • مدل‌های زیر ۱ دلار)");
+        rbBase.setText("طرح پایه (حداقل ۱ دلار)");
         rbBase.setTypeface(regular);
         rbBase.setTextSize(12.5f);
 
         RadioButton rbPlus = new RadioButton(this);
         rbPlus.setId(View.generateViewId());
-        rbPlus.setText("طرح پلاس (حداقل ۲ دلار • مدل‌های ۱ تا ۶ دلار + پایه)");
+        rbPlus.setText("طرح پلاس (حداقل ۲ دلار)");
         rbPlus.setTypeface(regular);
         rbPlus.setTextSize(12.5f);
 
         RadioButton rbPro = new RadioButton(this);
         rbPro.setId(View.generateViewId());
-        rbPro.setText("طرح پرو (حداقل ۴ دلار • تمام مدل‌ها)");
+        rbPro.setText("طرح پرو (حداقل ۴ دلار)");
         rbPro.setTypeface(regular);
         rbPro.setTextSize(12.5f);
 
@@ -799,18 +810,7 @@ public final class MainActivity extends Activity {
             amountField.setText("4");
         }
 
-        tierGroup.setOnCheckedChangeListener((g, checkedId) -> {
-            if (checkedId == rbBase.getId()) {
-                selectedTier[0] = Plans.FREE;
-                amountField.setText("1");
-            } else if (checkedId == rbPlus.getId()) {
-                selectedTier[0] = Plans.PLUS;
-                amountField.setText("2");
-            } else {
-                selectedTier[0] = Plans.PRO;
-                amountField.setText("4");
-            }
-        });
+
 
         TextView feedback = label("", 12, false);
         feedback.setTextColor(MUTED);
@@ -829,8 +829,42 @@ public final class MainActivity extends Activity {
             if (activeActivationDialog == dialog) activeActivationDialog = null;
         });
         dialog.show();
+        final Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable validateAmount = () -> {
+            double minUsd = Plans.minUsdFor(selectedTier[0]);
+            double val = -1;
+            try { val = Double.parseDouble(amountField.getText().toString().trim()); } catch (Exception ignored) { }
+            boolean ok = val >= minUsd;
+            posBtn.setEnabled(ok);
+            posBtn.setAlpha(ok ? 1f : 0.45f);
+            if (!ok) {
+                feedback.setTextColor(0xffb91c1c);
+                feedback.setText(String.format(Locale.US, "حداقل مبلغ برای طرح %s، %.0f دلار است.", Plans.labelOf(selectedTier[0]), minUsd));
+            } else if (feedback.getCurrentTextColor() == 0xffb91c1c) {
+                feedback.setText("");
+            }
+        };
+        amountField.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            public void afterTextChanged(Editable s) { validateAmount.run(); }
+        });
+        tierGroup.setOnCheckedChangeListener((g, checkedId) -> {
+            if (checkedId == rbBase.getId()) {
+                selectedTier[0] = Plans.FREE;
+                amountField.setText("1");
+            } else if (checkedId == rbPlus.getId()) {
+                selectedTier[0] = Plans.PLUS;
+                amountField.setText("2");
+            } else {
+                selectedTier[0] = Plans.PRO;
+                amountField.setText("4");
+            }
+            validateAmount.run();
+        });
+        validateAmount.run();
 
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        posBtn.setOnClickListener(v -> {
             double requestedUsd;
             try {
                 requestedUsd = Double.parseDouble(amountField.getText().toString().trim());
@@ -1129,6 +1163,7 @@ public final class MainActivity extends Activity {
         if (call != null) return;
         if (key.isEmpty()) { keyDialog(); return; }
         if (model.isEmpty()) { showModels(); return; }
+        if (!plans.isActivated()) { activateDialog("برای استفاده از برنامه، ابتدا طرح خود را فعال کنید."); return; }
         if (!plans.canUse(model)) { activateDialog("این مدل یا قابلیت در طرح شما مجاز نیست."); return; }
         if (!plans.consume()) { activateDialog("اعتبار طرح شما به پایان رسیده است."); return; }
 
@@ -1328,11 +1363,12 @@ public final class MainActivity extends Activity {
         TextView who = label(from, 11.5f, true);
         who.setTextColor(TEAL);
         header.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+        final LinearLayout bodyBox = column();
         if (text != null && !text.trim().isEmpty()) {
             header.addView(pillAction("کپی", v -> copyText(text)));
             if (!user) {
                 if (plans.hasFeature(Plans.FEAT_PDF)) {
-                    TextView pdfBtn = pillAction("PDF", v -> exportReplyPdf(text));
+                    TextView pdfBtn = pillAction("PDF", v -> exportReplyPdf(bodyBox, text));
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
                     lp.setMarginStart(dp(4));
                     header.addView(pdfBtn, lp);
@@ -1348,10 +1384,11 @@ public final class MainActivity extends Activity {
         card.addView(header);
 
         if (user && attachments != null && !attachments.isEmpty()) {
-            card.addView(attachmentCard(attachments, null, null));
+            bodyBox.addView(attachmentCard(attachments, null, null));
         }
-        if (text != null && !text.isEmpty()) addRich(card, text);
-        if (file != null && !file.isEmpty()) addMedia(card, file, mime == null ? "" : mime);
+        if (text != null && !text.isEmpty()) addRich(bodyBox, text);
+        if (file != null && !file.isEmpty()) addMedia(bodyBox, file, mime == null ? "" : mime);
+        card.addView(bodyBox);
         return card;
     }
 
@@ -1364,11 +1401,14 @@ public final class MainActivity extends Activity {
         return btn;
     }
 
-    private void exportReplyPdf(String text) {
+    private void exportReplyPdf(View bodyBox, String text) {
         setStatus("در حال ساخت فایل PDF…", true);
+        final List<Bitmap> blocks = PdfExporter.captureBlocks(bodyBox);
         io.submit(() -> {
             try {
-                File pdf = PdfExporter.exportReply(this, archive.folder, "گزارش EAD", text, regular);
+                File pdf = !blocks.isEmpty()
+                    ? PdfExporter.exportBlocks(archive.folder, "گزارش EAD", blocks, regular)
+                    : PdfExporter.exportReply(this, archive.folder, "گزارش EAD", text, regular);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     pendingPdfFile = pdf;
