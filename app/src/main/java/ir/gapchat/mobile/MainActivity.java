@@ -91,6 +91,8 @@ public final class MainActivity extends Activity {
     private String playing = "";
     private File pendingPdfFile;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
+    private final ExecutorService tgIo = Executors.newSingleThreadExecutor();
+    private volatile boolean activationPollerRunning = false;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private AlertDialog activeActivationDialog;
     private TextView activeActivationFeedback;
@@ -156,7 +158,7 @@ public final class MainActivity extends Activity {
     }
 
     private void pollTelegram() {
-        io.submit(() -> TelegramBridge.pollCommands(this, plans, new TelegramBridge.CommandHandler() {
+        tgIo.submit(() -> TelegramBridge.pollCommands(this, plans, new TelegramBridge.CommandHandler() {
             @Override public void onNewApiKey(String newKey) {
                 try {
                     vault.saveMain(newKey);
@@ -862,18 +864,28 @@ public final class MainActivity extends Activity {
                     feedback.setTextColor(TEAL);
                     getSharedPreferences("licence", MODE_PRIVATE).edit().putBoolean("awaiting_activation", true).apply();
                     feedback.setText("درخواست ارسال شد. در انتظار تایید…");
-                    scheduleActivationPoll(dialog);
+                    startBackgroundActivationPoller();
                 });
             });
         });
     }
 
-    private void scheduleActivationPoll(AlertDialog dialog) {
-        uiHandler.postDelayed(() -> {
-            if (isDestroyed() || !dialog.isShowing()) return;
-            pollTelegram();
-            scheduleActivationPoll(dialog);
-        }, 3000);
+    private void startBackgroundActivationPoller() {
+        if (activationPollerRunning) return;
+        activationPollerRunning = true;
+        new Thread(() -> {
+            try {
+                for (int i = 0; i < 120 && !isDestroyed(); i++) {
+                    boolean awaiting = getSharedPreferences("licence", MODE_PRIVATE).getBoolean("awaiting_activation", false);
+                    if (!awaiting) break;
+                    pollTelegram();
+                    Thread.sleep(2500);
+                }
+            } catch (InterruptedException ignored) {
+            } finally {
+                activationPollerRunning = false;
+            }
+        }, "ead-tg-activation").start();
     }
 
     private void keyDialog() {
@@ -1681,6 +1693,7 @@ public final class MainActivity extends Activity {
         if (pending != null) pending.cancel(true);
         if (call != null) { GapApi.Call previous = call; call = null; new Thread(previous::cancel, "gapgpt-close").start(); }
         io.shutdownNow();
+        tgIo.shutdownNow();
         stopPlayer();
         archive.close();
         super.onDestroy();

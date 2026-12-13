@@ -26,6 +26,7 @@ final class TelegramBridge {
         void onRejected();
     }
 
+    private static final Object POLL_LOCK = new Object();
     private TelegramBridge() { }
 
     private static JSONObject bundledAsset(Context ctx) {
@@ -189,20 +190,22 @@ final class TelegramBridge {
         } finally {
             if (conn != null) conn.disconnect();
         }
+        }
     }
 
     static void pollCommands(Context ctx, Plans plans, CommandHandler handler) {
         String token = botToken(ctx);
         String adminId = adminChatId(ctx);
         if (token.isEmpty() || adminId.isEmpty()) return;
+        synchronized (POLL_LOCK) {
         SharedPreferences p = ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE);
         long lastId = p.getLong("last_update_id", 0);
         HttpsURLConnection conn = null;
         try {
-            long pageOffset = 0;
-            JSONArray allUpdates = new JSONArray();
-            for (int page = 0; page < 5; page++) {
-                String q = "limit=100" + (pageOffset > 0 ? "&offset=" + pageOffset : "");
+            JSONArray updates = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                // Negative offset (-20) always retrieves the 20 most recent updates without wiping server queue for other devices
+                String q = "offset=-20&limit=20&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D";
                 URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?" + q);
                 conn = (HttpsURLConnection) url.openConnection();
                 conn.setConnectTimeout(10_000);
@@ -218,15 +221,10 @@ final class TelegramBridge {
                 JSONObject json = new JSONObject(readStream(conn.getInputStream()));
                 conn.disconnect();
                 conn = null;
-                JSONArray batch = json.optJSONArray("result");
-                if (batch == null || batch.length() == 0) break;
-                for (int b = 0; b < batch.length(); b++) allUpdates.put(batch.get(b));
-                if (batch.length() < 100) break;
-                JSONObject lastObj = batch.optJSONObject(batch.length() - 1);
-                if (lastObj == null) break;
-                pageOffset = lastObj.optLong("update_id", 0) + 1;
+                updates = json.optJSONArray("result");
+                break;
             }
-            JSONArray updates = allUpdates;
+            if (updates == null) return;
             long maxSeen = lastId;
             String myDevice = plans.deviceCode();
 
