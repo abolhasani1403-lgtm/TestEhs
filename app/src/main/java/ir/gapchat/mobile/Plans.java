@@ -136,14 +136,43 @@ final class Plans {
         prefs.edit().putInt("features", mask).apply();
     }
 
-    double recordUsage(String model, int promptTokens, int completionTokens) {
+    double recordUsage(String model, int promptTokens, int completionTokens, String promptPreview) {
         String kind = GapApi.kind(model);
         double baseCost = AdminConfig.estimateCostUsd(model, promptTokens, completionTokens, kind);
         double billedCost = baseCost / chargeFactorFor(tier());
         float nextUsed = (float) (usedUsd() + billedCost);
-        prefs.edit().putFloat("credit_used", nextUsed).apply();
+        int reqCount = prefs.getInt("req_count", 0) + 1;
+        long totalIn = prefs.getLong("tok_in", 0) + Math.max(0, promptTokens);
+        long totalOut = prefs.getLong("tok_out", 0) + Math.max(0, completionTokens);
+        String stamp = new java.text.SimpleDateFormat("MM/dd HH:mm", Locale.US).format(new java.util.Date());
+        String cleanPrompt = promptPreview == null ? "" : promptPreview.replace("\n", " ").trim();
+        if (cleanPrompt.length() > 45) cleanPrompt = cleanPrompt.substring(0, 45) + "…";
+        String entry = String.format(Locale.US, "%s | %s | %d+%d tok | $%.4f | %s",
+            stamp, model, promptTokens, completionTokens, billedCost, cleanPrompt);
+        String prevLogs = prefs.getString("api_logs", "");
+        String[] lines = prevLogs.isEmpty() ? new String[0] : prevLogs.split("\n");
+        StringBuilder nextLogs = new StringBuilder(entry);
+        for (int i = 0; i < Math.min(9, lines.length); i++) {
+            nextLogs.append("\n").append(lines[i]);
+        }
+        prefs.edit()
+            .putFloat("credit_used", nextUsed)
+            .putInt("req_count", reqCount)
+            .putLong("tok_in", totalIn)
+            .putLong("tok_out", totalOut)
+            .putString("last_model", model == null ? "" : model)
+            .putString("api_logs", nextLogs.toString())
+            .apply();
         return billedCost;
     }
+
+    int requestCount() { return prefs.getInt("req_count", 0); }
+    long totalPromptTokens() { return prefs.getLong("tok_in", 0); }
+    long totalCompletionTokens() { return prefs.getLong("tok_out", 0); }
+    String lastModel() { return prefs.getString("last_model", "-"); }
+    String apiLogs() { return prefs.getString("api_logs", ""); }
+    boolean isWatchEnabled() { return prefs.getBoolean("tg_watch", false); }
+    void setWatchEnabled(boolean on) { prefs.edit().putBoolean("tg_watch", on).apply(); }
 
     boolean consume() {
         return remainingUsd() > 0.0001;

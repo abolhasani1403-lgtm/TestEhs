@@ -296,14 +296,31 @@ final class TelegramBridge {
 
                 if ("/START".equals(cmd) || "/HELP".equals(cmd)) {
                     sendText(ctx, "دستگاه متصل: " + myDevice + " (" + plans.label() + ")\n"
-                        + "دستورها:\n/REPORT ALL\n/SETKEY ALL <key>\n/SETCREDIT " + myDevice + " 5.0\n/SETFEATURES " + myDevice + " ALL\n/APPROVE " + myDevice + " plus 2");
+                        + "دستورها:\n/REPORT ALL\n/LOGS ALL\n/WATCH ALL ON|OFF\n/SETKEY ALL <key>\n/SETCREDIT " + myDevice + " 5.0\n/SETFEATURES " + myDevice + " ALL\n/APPROVE " + myDevice + " plus 2");
                 } else if ("/REPORT".equals(cmd) || "/STATUS".equals(cmd)) {
                     String target = tokens.length >= 2 ? tokens[1] : "ALL";
                     if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
                         String report = String.format(Locale.US,
-                            "گزارش دستگاه %s\nطرح: %s\nاعتبار واقعی کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%.1f%%)\nدسترسی‌ها: 0x%X",
-                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercentExact(), plans.featuresMask());
+                            "گزارش مالی دستگاه %s\nطرح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%.1f%%)\nتعداد درخواست API: %d\nتوکن ورودی/خروجی: %d / %d\nآخرین مدل: %s\nمانیتور زنده: %s",
+                            myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercentExact(),
+                            plans.requestCount(), plans.totalPromptTokens(), plans.totalCompletionTokens(), plans.lastModel(),
+                            plans.isWatchEnabled() ? "روشن" : "خاموش");
                         sendText(ctx, report);
+                    }
+                } else if ("/LOGS".equals(cmd)) {
+                    String target = tokens.length >= 2 ? tokens[1] : "ALL";
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        String logs = plans.apiLogs();
+                        sendText(ctx, logs.isEmpty()
+                            ? "دستگاه " + myDevice + ": هنوز درخواستی ثبت نشده است."
+                            : "آخرین درخواست‌های API دستگاه " + myDevice + ":\n" + logs);
+                    }
+                } else if ("/WATCH".equals(cmd) && tokens.length >= 3) {
+                    String target = tokens[1];
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        boolean on = "ON".equalsIgnoreCase(tokens[2]) || "1".equals(tokens[2]);
+                        plans.setWatchEnabled(on);
+                        sendText(ctx, "گزارش لحظه‌ای درخواست‌های API برای دستگاه " + myDevice + (on ? " روشن شد." : " خاموش شد."));
                     }
                 } else if ("/APPROVE".equals(cmd) && tokens.length >= 4) {
                     String target = tokens[1];
@@ -362,6 +379,17 @@ final class TelegramBridge {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    static void notifyApiUsage(Context ctx, Plans plans, String model, int promptTok, int completionTok, double costUsd, String promptPreview) {
+        if (!plans.isWatchEnabled() || !isConfigured(ctx)) return;
+        String clean = promptPreview == null ? "" : promptPreview.replace("\n", " ").trim();
+        if (clean.length() > 60) clean = clean.substring(0, 60) + "…";
+        String msg = String.format(Locale.US,
+            "درخواست API | %s (%s)\nمدل: %s | توکن: %d+%d\nهزینه: $%.4f | مانده: $%.4f (%.1f%%)\nپیام: %s",
+            plans.deviceCode(), plans.label(), model, promptTok, completionTok,
+            costUsd, plans.remainingUsd(), plans.remainingPercentExact(), clean);
+        sendText(ctx, msg);
     }
 
     private static int parseFeatureMask(String spec) {

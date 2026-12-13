@@ -106,10 +106,11 @@ final class AdminConfig {
             }
         }
         if (bestRate != null) return bestRate;
-        if (key.contains("nano") || key.contains("lite") || key.contains("flash") || key.contains("mini")) {
+        if (key.contains("nano") || key.contains("lite") || key.contains("flash") || key.contains("mini") || key.contains("small")) {
             return new double[]{0.15, 0.60};
         }
-        if (key.contains("opus") || key.contains("sonnet") || key.contains("pro")) {
+        if (key.contains("opus") || key.contains("sonnet") || key.contains("pro") || key.contains("hydrogen")
+                || key.contains("gpt-5") || key.contains("gpt-4.5") || key.contains("claude-4")) {
             return new double[]{2.50, 10.00};
         }
         return new double[]{0.80, 3.20};

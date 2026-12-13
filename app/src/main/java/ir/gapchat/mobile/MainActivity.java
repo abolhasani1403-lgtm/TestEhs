@@ -792,7 +792,6 @@ public final class MainActivity extends Activity {
         amountField.setTypeface(regular);
         amountField.setTextDirection(View.TEXT_DIRECTION_LTR);
         amountField.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        amountField.setHint("مثلاً 3");
         panel.addView(amountField);
 
         final String[] selectedTier = {Plans.PLUS};
@@ -1214,7 +1213,8 @@ public final class MainActivity extends Activity {
                 boolean recall = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("recall", true);
                 List<JSONObject> context = archive.context(chat, finalPrompt, recall, 200000);
                 GapApi.Reply reply = current.send(usedModel, finalPrompt, context, parts, key);
-                plans.recordUsage(usedModel, reply.promptTokens, reply.completionTokens);
+                double billed = plans.recordUsage(usedModel, reply.promptTokens, reply.completionTokens, finalPrompt);
+                tgIo.submit(() -> TelegramBridge.notifyApiUsage(this, plans, usedModel, reply.promptTokens, reply.completionTokens, billed, finalPrompt));
 
                 StringBuilder answer = new StringBuilder(reply.text);
                 for (String source : reply.sources) {
@@ -1403,11 +1403,12 @@ public final class MainActivity extends Activity {
 
     private void exportReplyPdf(View bodyBox, String text) {
         setStatus("در حال ساخت فایل PDF…", true);
-        final List<Bitmap> blocks = PdfExporter.captureBlocks(bodyBox);
+        final float density = getResources().getDisplayMetrics().density;
+        final List<PdfExporter.PdfItem> items = PdfExporter.captureItems(bodyBox, density);
         io.submit(() -> {
             try {
-                File pdf = !blocks.isEmpty()
-                    ? PdfExporter.exportBlocks(archive.folder, "گزارش EAD", blocks, regular)
+                File pdf = !items.isEmpty()
+                    ? PdfExporter.exportItems(archive.folder, "گزارش EAD", items, regular)
                     : PdfExporter.exportReply(this, archive.folder, "گزارش EAD", text, regular);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
