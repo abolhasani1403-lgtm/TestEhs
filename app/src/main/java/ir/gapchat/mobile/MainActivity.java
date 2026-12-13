@@ -131,8 +131,11 @@ public final class MainActivity extends Activity {
         if (!prefs.contains("recall")) prefs.edit().putBoolean("recall", true).apply();
         webSearch = prefs.getBoolean("web_search", false);
         String savedModel = prefs.getString("model", "");
-        List<String> active = models.active();
-        if (savedModel.isEmpty() || !active.contains(savedModel)) savedModel = active.isEmpty() ? "" : active.get(0);
+        List<String> active = plans.allowedModels(models.activeSorted());
+        if (active.isEmpty()) active = models.active();
+        if (savedModel.isEmpty() || !active.contains(savedModel) || !plans.canUse(savedModel)) {
+            savedModel = active.isEmpty() ? "" : active.get(0);
+        }
         model = savedModel;
         chat = 0;
         prefs.edit().putLong("chat", 0).apply();

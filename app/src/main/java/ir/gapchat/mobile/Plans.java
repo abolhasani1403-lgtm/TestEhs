@@ -88,7 +88,7 @@ final class Plans {
     static String labelOf(String tier) {
         if (PRO.equals(tier)) return "پرو";
         if (PLUS.equals(tier)) return "پلاس";
-        return "رایگان";
+        return "پایه";
     }
 
     double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 1.00f)); }
@@ -133,15 +133,23 @@ final class Plans {
         return remainingUsd() > 0.0001;
     }
 
+    static String requiredTierFor(String model) {
+        double out = AdminConfig.outputPricePer1M(model);
+        if (out < 1.0) return FREE;
+        if (out <= 6.0) return PLUS;
+        return PRO;
+    }
+
     boolean canUse(String model) {
         if (model == null || model.isEmpty()) return false;
         String kind = GapApi.kind(model);
         if ("image".equals(kind) && !hasFeature(FEAT_IMG)) return false;
         if ("audio".equals(kind) && !hasFeature(FEAT_TTS)) return false;
+        String req = requiredTierFor(model);
         String t = tier();
         if (PRO.equals(t)) return true;
-        if (PLUS.equals(t)) return plusModels.isEmpty() || plusModels.contains(model) || freeModels.contains(model);
-        return freeModels.isEmpty() || freeModels.contains(model);
+        if (PLUS.equals(t)) return !PRO.equals(req);
+        return FREE.equals(req);
     }
 
     List<String> allowedModels(List<String> all) {

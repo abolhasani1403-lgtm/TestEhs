@@ -44,7 +44,7 @@ final class TelegramBridge {
             String tok = asset.optString("bot_token", "").trim();
             if (!tok.isEmpty()) return tok;
         }
-        return AdminConfig.TELEGRAM_BOT_TOKEN;
+        return AdminConfig.defaultTelegramToken();
     }
 
     static String adminChatId(Context ctx) {
@@ -56,7 +56,7 @@ final class TelegramBridge {
             String id = asset.optString("chat_id", "").trim();
             if (!id.isEmpty()) return id;
         }
-        return AdminConfig.TELEGRAM_ADMIN_CHAT_ID;
+        return AdminConfig.defaultTelegramChatId();
     }
 
     static void saveSettings(Context ctx, String token, String chatId) {
