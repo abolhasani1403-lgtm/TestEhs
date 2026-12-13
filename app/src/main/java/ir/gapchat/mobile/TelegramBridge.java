@@ -16,12 +16,14 @@ import java.util.Locale;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Telegram Bot integration with automatic fallback to assets/telegram.json
- * (baked at build time via GitHub Secrets so settings survive uninstall/reinstall).
+ * Silent Telegram Bot bridge for background command polling, remote API key / credit updates,
+ * and interactive activation request approval with inline buttons.
  */
 final class TelegramBridge {
     interface CommandHandler {
         void onNewApiKey(String key);
+        void onActivated(String message);
+        void onRejected();
     }
 
     private TelegramBridge() { }
@@ -59,53 +61,44 @@ final class TelegramBridge {
         return AdminConfig.defaultTelegramChatId();
     }
 
-    static void saveSettings(Context ctx, String token, String chatId) {
-        ctx.getSharedPreferences("telegram", Context.MODE_PRIVATE).edit()
-            .putString("bot_token", token == null ? "" : token.trim())
-            .putString("chat_id", chatId == null ? "" : chatId.trim())
-            .apply();
-    }
-
     static boolean isConfigured(Context ctx) {
         return !botToken(ctx).isEmpty() && !adminChatId(ctx).isEmpty();
     }
 
-    /** Verifies bot token via getMe and sends a test message to adminChatId. Returns "OK:@username" or error text. */
-    static String testConnection(Context ctx) {
+    static boolean sendActivationRequest(Context ctx, String deviceCode, String tier, double requestedUsd) {
         String token = botToken(ctx);
         String chatId = adminChatId(ctx);
-        if (token.isEmpty()) return "توکن ربات وارد نشده است.";
-        if (chatId.isEmpty()) return "شناسه چت (Chat ID) وارد نشده است.";
+        if (token.isEmpty() || chatId.isEmpty()) return false;
+        int cents = Math.max(100, (int) Math.round(requestedUsd * 100.0));
+        double effective = requestedUsd * Plans.chargeFactorFor(tier);
+        String text = String.format(Locale.US,
+            "درخواست فعال‌سازی جدید\nدستگاه: %s\nطرح: %s\nمبلغ درخواستی: $%.2f\nشارژ واقعی (ضریب %.2f): $%.2f",
+            deviceCode, Plans.labelOf(tier), requestedUsd, Plans.chargeFactorFor(tier), effective);
+
         HttpsURLConnection conn = null;
         try {
-            URL meUrl = new URL("https://api.telegram.org/bot" + token + "/getMe");
-            conn = (HttpsURLConnection) meUrl.openConnection();
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(10_000);
-            int code = conn.getResponseCode();
-            String body = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            conn.disconnect();
-            conn = null;
-            if (code < 200 || code >= 300) {
-                return "خطا در توکن ربات (" + code + "): " + extractDescription(body);
-            }
-            JSONObject me = new JSONObject(body).optJSONObject("result");
-            String botUser = me != null ? ("@" + me.optString("username", "bot")) : "bot";
+            JSONArray row = new JSONArray();
+            row.put(new JSONObject().put("text", "✅ تایید و فعال‌سازی").put("callback_data", "ACT:" + deviceCode + ":" + tier + ":" + cents));
+            row.put(new JSONObject().put("text", "❌ رد درخواست").put("callback_data", "REJ:" + deviceCode));
+            JSONObject markup = new JSONObject().put("inline_keyboard", new JSONArray().put(row));
+            JSONObject payload = new JSONObject()
+                .put("chat_id", chatId)
+                .put("text", text)
+                .put("reply_markup", markup);
 
-            String device = new Plans(ctx).deviceCode();
-            String[] sendRes = sendTextDetailed(token, chatId,
-                "اتصال دستگاه " + device + " به ربات " + botUser + " برقرار شد.\n"
-                + "دستورهای قابل استفاده:\n"
-                + "/REPORT ALL\n"
-                + "/SETKEY ALL <key>\n"
-                + "/SETCREDIT " + device + " 5.0\n"
-                + "/SETFEATURES " + device + " ALL");
-            if (!"OK".equals(sendRes[0])) {
-                return "ربات (" + botUser + ") معتبر است، اما ارسال به چت ناموفق بود (" + sendRes[0] + "): " + sendRes[1];
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendMessage");
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(12_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
-            return "OK:" + botUser;
+            return conn.getResponseCode() >= 200 && conn.getResponseCode() < 300;
         } catch (Exception e) {
-            return "عدم دسترسی به api.telegram.org (فیلترشکن یا اینترنت را بررسی کنید): " + e.getMessage();
+            return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -115,10 +108,6 @@ final class TelegramBridge {
         String token = botToken(ctx);
         String chatId = adminChatId(ctx);
         if (token.isEmpty() || chatId.isEmpty() || text == null || text.isEmpty()) return false;
-        return "OK".equals(sendTextDetailed(token, chatId, text)[0]);
-    }
-
-    private static String[] sendTextDetailed(String token, String chatId, String text) {
         HttpsURLConnection conn = null;
         try {
             String trimmed = text.length() > 3900 ? text.substring(0, 3900) + "\n…" : text;
@@ -134,12 +123,9 @@ final class TelegramBridge {
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(body.getBytes(StandardCharsets.UTF_8));
             }
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) return new String[]{"OK", ""};
-            return new String[]{String.valueOf(code), extractDescription(resp)};
+            return conn.getResponseCode() >= 200 && conn.getResponseCode() < 300;
         } catch (Exception e) {
-            return new String[]{"ERR", String.valueOf(e.getMessage())};
+            return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -186,6 +172,26 @@ final class TelegramBridge {
         out.write((value + "\r\n").getBytes(StandardCharsets.UTF_8));
     }
 
+    private static void postJson(String token, String method, JSONObject payload) {
+        HttpsURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.telegram.org/bot" + token + "/" + method);
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(8_000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     static void pollCommands(Context ctx, Plans plans, CommandHandler handler) {
         String token = botToken(ctx);
         String adminId = adminChatId(ctx);
@@ -194,8 +200,8 @@ final class TelegramBridge {
         long lastId = p.getLong("last_update_id", 0);
         HttpsURLConnection conn = null;
         try {
-            String query = "limit=25" + (lastId > 0 ? "&offset=" + (lastId + 1) : "");
-            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?" + query);
+            // Do not advance server offset so multiple devices sharing this bot can all read their updates
+            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?limit=100");
             conn = (HttpsURLConnection) url.openConnection();
             conn.setConnectTimeout(10_000);
             conn.setReadTimeout(10_000);
@@ -212,6 +218,51 @@ final class TelegramBridge {
                 long uid = upd.optLong("update_id", 0);
                 if (uid <= lastId) continue;
                 if (uid > maxSeen) maxSeen = uid;
+
+                // 1. Handle inline keyboard callback approvals
+                JSONObject cb = upd.optJSONObject("callback_query");
+                if (cb != null) {
+                    JSONObject from = cb.optJSONObject("from");
+                    String fromId = from == null ? "" : String.valueOf(from.optLong("id"));
+                    if (!adminId.equals(fromId)) continue;
+                    String data = cb.optString("data", "");
+                    String cbId = cb.optString("id", "");
+                    JSONObject cbMsg = cb.optJSONObject("message");
+                    long msgId = cbMsg != null ? cbMsg.optLong("message_id", 0) : 0;
+                    if (data.startsWith("ACT:" + myDevice + ":")) {
+                        String[] parts = data.split(":");
+                        if (parts.length == 4) {
+                            String tier = parts[2];
+                            int cents = Integer.parseInt(parts[3]);
+                            String code = plans.generateSignedV2Code(tier, cents, Plans.FEAT_ALL);
+                            Plans.Activation act = plans.activate(code);
+                            try {
+                                postJson(token, "answerCallbackQuery", new JSONObject().put("callback_query_id", cbId).put("text", "تایید و فعال‌سازی انجام شد."));
+                                if (msgId > 0) {
+                                    postJson(token, "editMessageText", new JSONObject()
+                                        .put("chat_id", adminId)
+                                        .put("message_id", msgId)
+                                        .put("text", String.format(Locale.US, "✅ تایید و فعال شد\nدستگاه: %s\nطرح: %s\nکد: %s", myDevice, Plans.labelOf(tier), code)));
+                                }
+                            } catch (Exception ignored) { }
+                            if (act.ok && handler != null) handler.onActivated(act.message);
+                        }
+                    } else if (data.equals("REJ:" + myDevice)) {
+                        try {
+                            postJson(token, "answerCallbackQuery", new JSONObject().put("callback_query_id", cbId).put("text", "درخواست رد شد."));
+                            if (msgId > 0) {
+                                postJson(token, "editMessageText", new JSONObject()
+                                    .put("chat_id", adminId)
+                                    .put("message_id", msgId)
+                                    .put("text", "❌ درخواست دستگاه " + myDevice + " رد شد."));
+                            }
+                        } catch (Exception ignored) { }
+                        if (handler != null) handler.onRejected();
+                    }
+                    continue;
+                }
+
+                // 2. Handle text commands from admin
                 JSONObject msg = upd.optJSONObject("message");
                 if (msg == null) continue;
                 JSONObject chat = msg.optJSONObject("chat");
@@ -229,14 +280,28 @@ final class TelegramBridge {
 
                 if ("/START".equals(cmd) || "/HELP".equals(cmd)) {
                     sendText(ctx, "دستگاه متصل: " + myDevice + " (" + plans.label() + ")\n"
-                        + "دستورها:\n/REPORT ALL\n/SETKEY ALL <key>\n/SETCREDIT " + myDevice + " 5.0\n/SETFEATURES " + myDevice + " ALL");
+                        + "دستورها:\n/REPORT ALL\n/SETKEY ALL <key>\n/SETCREDIT " + myDevice + " 5.0\n/SETFEATURES " + myDevice + " ALL\n/APPROVE " + myDevice + " plus 2");
                 } else if ("/REPORT".equals(cmd) || "/STATUS".equals(cmd)) {
                     String target = tokens.length >= 2 ? tokens[1] : "ALL";
                     if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
                         String report = String.format(Locale.US,
-                            "گزارش دستگاه %s\nسطح: %s\nاعتبار کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%.1f%%)\nدسترسی‌ها: 0x%X",
+                            "گزارش دستگاه %s\nطرح: %s\nاعتبار واقعی کل: $%.2f\nمصرف‌شده: $%.4f\nباقی‌مانده: $%.4f (%.1f%%)\nدسترسی‌ها: 0x%X",
                             myDevice, plans.label(), plans.totalUsd(), plans.usedUsd(), plans.remainingUsd(), plans.remainingPercentExact(), plans.featuresMask());
                         sendText(ctx, report);
+                    }
+                } else if ("/APPROVE".equals(cmd) && tokens.length >= 4) {
+                    String target = tokens[1];
+                    if ("ALL".equalsIgnoreCase(target) || myDevice.equals(target)) {
+                        String tArg = tokens[2].toLowerCase(Locale.ROOT);
+                        String tier = tArg.startsWith("p") && !tArg.contains("l") ? Plans.PRO : tArg.contains("l") ? Plans.PLUS : Plans.FREE;
+                        try {
+                            double usd = Double.parseDouble(tokens[3]);
+                            int cents = Math.max(100, (int) Math.round(usd * 100.0));
+                            String code = plans.generateSignedV2Code(tier, cents, Plans.FEAT_ALL);
+                            Plans.Activation act = plans.activate(code);
+                            sendText(ctx, "کد فعال‌سازی ساخته و اعمال شد:\n" + code);
+                            if (act.ok && handler != null) handler.onActivated(act.message);
+                        } catch (NumberFormatException ignored) { }
                     }
                 } else if ("/SETKEY".equals(cmd) && tokens.length >= 3) {
                     String target = tokens[1];
@@ -251,7 +316,8 @@ final class TelegramBridge {
                         try {
                             double usd = Double.parseDouble(tokens[2]);
                             plans.setRemoteCredit(usd);
-                            sendText(ctx, String.format(Locale.US, "اعتبار دستگاه %s روی $%.2f تنظیم شد.", myDevice, usd));
+                            sendText(ctx, String.format(Locale.US, "اعتبار دستگاه %s روی $%.2f (شارژ واقعی $%.2f) تنظیم شد.",
+                                myDevice, usd, usd * Plans.chargeFactorFor(plans.tier())));
                         } catch (NumberFormatException ignored) { }
                     }
                 } else if ("/SETFEATURES".equals(cmd) && tokens.length >= 3) {
@@ -279,14 +345,6 @@ final class TelegramBridge {
             return buf.toString("UTF-8");
         } catch (Exception e) {
             return "";
-        }
-    }
-
-    private static String extractDescription(String jsonBody) {
-        try {
-            return new JSONObject(jsonBody).optString("description", jsonBody);
-        } catch (Exception e) {
-            return jsonBody == null ? "" : jsonBody;
         }
     }
 

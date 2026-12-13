@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -18,9 +19,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Manages user tiers, internal dollar credit tracking (exposed only via percentage
- * bar to users and full USD breakdown to admin via Telegram), feature flags,
- * and HMAC-SHA256 activation codes.
+ * Manages user tiers (پایه / پلاس / پرو), real effective credit with tier charge factors
+ * (0.80 / 0.85 / 0.90), output-price model classification with inheritance,
+ * feature flags, and HMAC-SHA256 activation codes.
  */
 final class Plans {
     static final String FREE = "free", PLUS = "plus", PRO = "pro";
@@ -69,7 +70,8 @@ final class Plans {
         this.salt = loadedSalt;
 
         if (!prefs.contains("credit_total")) {
-            prefs.edit().putFloat("credit_total", 1.00f).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+            // Default Base tier: $1.00 requested -> $0.80 effective credit
+            prefs.edit().putFloat("credit_total", (float) (1.00 * chargeFactorFor(FREE))).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
         }
     }
 
@@ -91,7 +93,19 @@ final class Plans {
         return "پایه";
     }
 
-    double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 1.00f)); }
+    static double chargeFactorFor(String tier) {
+        if (PRO.equals(tier)) return 0.90;
+        if (PLUS.equals(tier)) return 0.85;
+        return 0.80;
+    }
+
+    static double minUsdFor(String tier) {
+        if (PRO.equals(tier)) return 4.0;
+        if (PLUS.equals(tier)) return 2.0;
+        return 1.0;
+    }
+
+    double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 0.80f)); }
     double usedUsd() { return Math.max(0.0, prefs.getFloat("credit_used", 0f)); }
     double remainingUsd() { return Math.max(0.0, totalUsd() - usedUsd()); }
 
@@ -103,7 +117,7 @@ final class Plans {
         return Math.max(0.0, Math.min(100.0, pct));
     }
 
-    /** Returns remaining credit as 0..100 integer percentage for graphical bar display. */
+    /** Returns remaining credit as 0..100 integer percentage. */
     int remainingPercent() {
         double exact = remainingPercentExact();
         if (usedUsd() > 0.0 && exact > 99.0 && exact < 100.0) return 99;
@@ -113,8 +127,9 @@ final class Plans {
     int featuresMask() { return prefs.getInt("features", FEAT_ALL); }
     boolean hasFeature(int flag) { return (featuresMask() & flag) != 0; }
 
-    void setRemoteCredit(double totalUsd) {
-        prefs.edit().putFloat("credit_total", (float) Math.max(0.0, totalUsd)).putFloat("credit_used", 0f).apply();
+    void setRemoteCredit(double requestedUsd) {
+        double effective = Math.max(0.0, requestedUsd) * chargeFactorFor(tier());
+        prefs.edit().putFloat("credit_total", (float) effective).putFloat("credit_used", 0f).apply();
     }
 
     void setRemoteFeatures(int mask) {
@@ -170,6 +185,16 @@ final class Plans {
         }
     }
 
+    /** Generates a signed EAD2 activation code for this device (used after Telegram admin approval). */
+    String generateSignedV2Code(String tier, int cents, int mask) {
+        String tCode = PRO.equals(tier) ? "P" : PLUS.equals(tier) ? "L" : "F";
+        SecureRandom rng = new SecureRandom();
+        StringBuilder serial = new StringBuilder();
+        for (int i = 0; i < 4; i++) serial.append(ALPHABET.charAt(rng.nextInt(ALPHABET.length())));
+        String payload = tier + "|" + deviceCode() + "|" + cents + "|" + mask + "|" + serial;
+        return "EAD2-" + tCode + "-" + cents + "-" + Integer.toHexString(mask).toUpperCase(Locale.ROOT) + "-" + serial + "-" + signRaw(payload);
+    }
+
     Activation activate(String raw) {
         String code = raw == null ? "" : raw.trim();
         if (code.startsWith("EAD2-")) {
@@ -189,9 +214,10 @@ final class Plans {
         if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
         markUsed(code);
         setTier(tier);
-        double defaultCredit = PRO.equals(tier) ? 5.0 : PLUS.equals(tier) ? 2.0 : 1.0;
-        prefs.edit().putFloat("credit_total", (float) defaultCredit).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
-        return new Activation(true, tier, "سطح " + labelOf(tier) + " فعال شد.");
+        double defaultRequested = PRO.equals(tier) ? 5.0 : PLUS.equals(tier) ? 2.0 : 1.0;
+        double effective = defaultRequested * chargeFactorFor(tier);
+        prefs.edit().putFloat("credit_total", (float) effective).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+        return new Activation(true, tier, "طرح " + labelOf(tier) + " فعال شد.");
     }
 
     private Activation activateV2(String code) {
@@ -216,14 +242,15 @@ final class Plans {
         }
         if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
         markUsed(code);
-        double creditUsd = Math.max(0.10, cents / 100.0);
+        double requestedUsd = Math.max(0.10, cents / 100.0);
+        double effectiveUsd = requestedUsd * chargeFactorFor(tier);
         prefs.edit()
             .putString("tier", tier)
-            .putFloat("credit_total", (float) creditUsd)
+            .putFloat("credit_total", (float) effectiveUsd)
             .putFloat("credit_used", 0f)
             .putInt("features", mask)
             .apply();
-        return new Activation(true, tier, "سطح " + labelOf(tier) + " فعال شد.");
+        return new Activation(true, tier, "طرح " + labelOf(tier) + " فعال شد.");
     }
 
     private void markUsed(String code) {

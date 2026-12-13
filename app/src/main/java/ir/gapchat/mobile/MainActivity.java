@@ -92,6 +92,8 @@ public final class MainActivity extends Activity {
     private File pendingPdfFile;
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private AlertDialog activeActivationDialog;
+    private TextView activeActivationFeedback;
     private final Runnable clearStatusTask = () -> {
         if (status != null) {
             status.setText("");
@@ -148,15 +150,42 @@ public final class MainActivity extends Activity {
     }
 
     private void pollTelegram() {
-        io.submit(() -> TelegramBridge.pollCommands(this, plans, newKey -> {
-            try {
-                vault.saveMain(newKey);
+        io.submit(() -> TelegramBridge.pollCommands(this, plans, new TelegramBridge.CommandHandler() {
+            @Override public void onNewApiKey(String newKey) {
+                try {
+                    vault.saveMain(newKey);
+                    runOnUiThread(() -> {
+                        key = newKey;
+                        controls();
+                    });
+                } catch (Exception ignored) { }
+            }
+
+            @Override public void onActivated(String message) {
                 runOnUiThread(() -> {
-                    key = newKey;
+                    if (isDestroyed()) return;
+                    if (activeActivationDialog != null && activeActivationDialog.isShowing()) {
+                        activeActivationDialog.dismiss();
+                        activeActivationDialog = null;
+                    }
+                    List<String> allowed = plans.allowedModels(models.activeSorted());
+                    if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
+                    updateWebSearchButton();
                     controls();
-                    setStatus("کلید API از تلگرام به‌روزرسانی شد.");
+                    refreshChatList();
+                    setStatus(message);
                 });
-            } catch (Exception ignored) { }
+            }
+
+            @Override public void onRejected() {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    if (activeActivationFeedback != null) {
+                        activeActivationFeedback.setTextColor(0xffb91c1c);
+                        activeActivationFeedback.setText("درخواست فعال‌سازی توسط مدیر رد شد.");
+                    }
+                });
+            }
         }));
     }
 
@@ -478,7 +507,6 @@ public final class MainActivity extends Activity {
         TextView headingLabel = label("گفت‌وگوها", 13.5f, true);
         heading.addView(headingLabel, new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(button("آرشیو", false, v -> { archivedView = !archivedView; refreshChatList(); }));
-        heading.addView(button("تلگرام", false, v -> { closeDrawer(); telegramDialog(); }));
         heading.addView(button("فعال‌سازی", false, v -> { closeDrawer(); activateDialog(""); }));
         drawer.addView(heading);
 
@@ -504,63 +532,6 @@ public final class MainActivity extends Activity {
     private void closeDrawer() {
         drawerOverlay.setVisibility(View.GONE);
         drawer.animate().translationX(-getResources().getDisplayMetrics().widthPixels).setDuration(180).start();
-    }
-
-    private void telegramDialog() {
-        LinearLayout panel = column();
-        panel.setPadding(dp(18), dp(10), dp(18), dp(8));
-        panel.addView(label("توکن ربات تلگرام:", 12, true));
-        EditText tokenField = new EditText(this);
-        tokenField.setTypeface(regular);
-        tokenField.setTextDirection(View.TEXT_DIRECTION_LTR);
-        tokenField.setHint("123456:ABC-DEF...");
-        tokenField.setText(TelegramBridge.botToken(this));
-        panel.addView(tokenField);
-
-        panel.addView(label("شناسه چت ادمین (Chat ID):", 12, true));
-        EditText chatField = new EditText(this);
-        chatField.setTypeface(regular);
-        chatField.setTextDirection(View.TEXT_DIRECTION_LTR);
-        chatField.setHint("مثلاً 123456789");
-        chatField.setText(TelegramBridge.adminChatId(this));
-        panel.addView(chatField);
-
-        TextView feedback = label("نکته: قبل از تست، حتماً داخل تلگرام ربات را /start کنید.", 11f, false);
-        feedback.setTextColor(MUTED);
-        panel.addView(feedback);
-
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تنظیمات تلگرام").setView(panel)
-            .setNegativeButton("بستن", null)
-            .setPositiveButton("ذخیره و تست اتصال", null)
-            .create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            TelegramBridge.saveSettings(this, tokenField.getText().toString(), chatField.getText().toString());
-            feedback.setTextColor(MUTED);
-            feedback.setText("در حال بررسی اتصال به تلگرام…");
-            v.setEnabled(false);
-            io.submit(() -> {
-                String res = TelegramBridge.testConnection(this);
-                TelegramBridge.pollCommands(this, plans, newKey -> {
-                    try {
-                        vault.saveMain(newKey);
-                        runOnUiThread(() -> { key = newKey; controls(); });
-                    } catch (Exception ignored) { }
-                });
-                runOnUiThread(() -> {
-                    if (isDestroyed() || !dialog.isShowing()) return;
-                    v.setEnabled(true);
-                    if (res.startsWith("OK:")) {
-                        feedback.setTextColor(TEAL);
-                        feedback.setText("متصل شد (" + res.substring(3) + "). پیام تست به تلگرام ارسال شد.");
-                        controls();
-                    } else {
-                        feedback.setTextColor(0xffb91c1c);
-                        feedback.setText(res);
-                    }
-                });
-            });
-        });
     }
 
     private void refreshChatList() {
@@ -764,10 +735,10 @@ public final class MainActivity extends Activity {
     private void activateDialog(String message) {
         LinearLayout panel = column();
         panel.setPadding(dp(18), dp(8), dp(18), dp(8));
-        TextView intro = label(message.isEmpty()
-            ? "کد فعال‌سازی دریافتی را وارد کنید."
-            : message, 12.5f, false);
-        panel.addView(intro);
+        if (message != null && !message.isEmpty()) {
+            panel.addView(label(message, 12.5f, false));
+        }
+
         LinearLayout deviceRow = row();
         deviceRow.setBackground(fill(0xfff3f6f4, 9));
         deviceRow.setPadding(dp(9), dp(6), dp(9), dp(6));
@@ -778,34 +749,167 @@ public final class MainActivity extends Activity {
             setStatus("کد دستگاه کپی شد.");
         }));
         panel.addView(deviceRow);
-        EditText field = new EditText(this);
-        field.setTypeface(regular);
-        field.setHint("کد فعال‌سازی…");
-        field.setTextDirection(View.TEXT_DIRECTION_LTR);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
-        panel.addView(field);
+
+        TextView tierTitle = label("انتخاب طرح:", 12.5f, true);
+        tierTitle.setPadding(0, dp(10), 0, dp(4));
+        panel.addView(tierTitle);
+
+        RadioGroup tierGroup = new RadioGroup(this);
+        tierGroup.setOrientation(RadioGroup.VERTICAL);
+        RadioButton rbBase = new RadioButton(this);
+        rbBase.setId(View.generateViewId());
+        rbBase.setText("طرح پایه (پیش‌فرض ۱ دلار • مدل‌های زیر ۱ دلار)");
+        rbBase.setTypeface(regular);
+        rbBase.setTextSize(12.5f);
+
+        RadioButton rbPlus = new RadioButton(this);
+        rbPlus.setId(View.generateViewId());
+        rbPlus.setText("طرح پلاس (حداقل ۲ دلار • مدل‌های ۱ تا ۶ دلار + پایه)");
+        rbPlus.setTypeface(regular);
+        rbPlus.setTextSize(12.5f);
+
+        RadioButton rbPro = new RadioButton(this);
+        rbPro.setId(View.generateViewId());
+        rbPro.setText("طرح پرو (حداقل ۴ دلار • تمام مدل‌ها)");
+        rbPro.setTypeface(regular);
+        rbPro.setTextSize(12.5f);
+
+        tierGroup.addView(rbBase);
+        tierGroup.addView(rbPlus);
+        tierGroup.addView(rbPro);
+        panel.addView(tierGroup);
+
+        TextView amountTitle = label("مبلغ شارژ درخواستی (دلار):", 12f, true);
+        amountTitle.setPadding(0, dp(8), 0, dp(2));
+        panel.addView(amountTitle);
+
+        EditText amountField = new EditText(this);
+        amountField.setTypeface(regular);
+        amountField.setTextDirection(View.TEXT_DIRECTION_LTR);
+        amountField.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        amountField.setHint("مثلاً 3");
+        panel.addView(amountField);
+
+        final String[] selectedTier = {Plans.PLUS};
+        if (Plans.FREE.equals(plans.tier())) {
+            rbPlus.setChecked(true);
+            selectedTier[0] = Plans.PLUS;
+            amountField.setText("2");
+        } else if (Plans.PLUS.equals(plans.tier())) {
+            rbPro.setChecked(true);
+            selectedTier[0] = Plans.PRO;
+            amountField.setText("4");
+        } else {
+            rbPro.setChecked(true);
+            selectedTier[0] = Plans.PRO;
+            amountField.setText("4");
+        }
+
+        tierGroup.setOnCheckedChangeListener((g, checkedId) -> {
+            if (checkedId == rbBase.getId()) {
+                selectedTier[0] = Plans.FREE;
+                amountField.setText("1");
+            } else if (checkedId == rbPlus.getId()) {
+                selectedTier[0] = Plans.PLUS;
+                amountField.setText("2");
+            } else {
+                selectedTier[0] = Plans.PRO;
+                amountField.setText("4");
+            }
+        });
+
+        TextView manualLabel = label("یا کد فعال‌سازی دستی (اختیاری):", 11.5f, false);
+        manualLabel.setTextColor(MUTED);
+        manualLabel.setPadding(0, dp(10), 0, dp(2));
+        panel.addView(manualLabel);
+
+        EditText codeField = new EditText(this);
+        codeField.setTypeface(regular);
+        codeField.setHint("EAD2-...");
+        codeField.setTextDirection(View.TEXT_DIRECTION_LTR);
+        codeField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        codeField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
+        panel.addView(codeField);
+
         TextView feedback = label("", 12, false);
         feedback.setTextColor(MUTED);
+        feedback.setPadding(0, dp(6), 0, 0);
         panel.addView(feedback);
-        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی طرح").setView(panel)
-            .setNegativeButton("بستن", null).setPositiveButton("فعال کن", null).create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            Plans.Activation result = plans.activate(field.getText().toString());
-            feedback.setText(result.message);
-            if (!result.ok) return;
-            dialog.dismiss();
-            List<String> allowed = plans.allowedModels(models.activeSorted());
-            if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
-            updateWebSearchButton();
-            controls();
-            refreshChatList();
-            setStatus(result.message);
-            io.submit(() -> TelegramBridge.sendText(this,
-                String.format(Locale.US, "فعال‌سازی جدید\nدستگاه: %s\nطرح: %s\nاعتبار: $%.2f",
-                    plans.deviceCode(), plans.label(), plans.totalUsd())));
+        activeActivationFeedback = feedback;
+
+        ScrollView dlgScroll = new ScrollView(this);
+        dlgScroll.addView(panel);
+
+        final AlertDialog dialog = new AlertDialog.Builder(this).setTitle("فعال‌سازی طرح").setView(dlgScroll)
+            .setNegativeButton("بستن", (d, w) -> activeActivationDialog = null)
+            .setPositiveButton("فعال‌سازی", null).create();
+        activeActivationDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeActivationDialog == dialog) activeActivationDialog = null;
         });
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String manual = codeField.getText().toString().trim();
+            if (!manual.isEmpty()) {
+                Plans.Activation result = plans.activate(manual);
+                feedback.setTextColor(result.ok ? TEAL : 0xffb91c1c);
+                feedback.setText(result.message);
+                if (!result.ok) return;
+                dialog.dismiss();
+                List<String> allowed = plans.allowedModels(models.activeSorted());
+                if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
+                updateWebSearchButton();
+                controls();
+                refreshChatList();
+                setStatus(result.message);
+                return;
+            }
+
+            double requestedUsd;
+            try {
+                requestedUsd = Double.parseDouble(amountField.getText().toString().trim());
+            } catch (Exception e) {
+                feedback.setTextColor(0xffb91c1c);
+                feedback.setText("لطفاً مبلغ شارژ معتبر به دلار وارد کنید.");
+                return;
+            }
+            double minUsd = Plans.minUsdFor(selectedTier[0]);
+            if (requestedUsd < minUsd) {
+                feedback.setTextColor(0xffb91c1c);
+                feedback.setText(String.format(Locale.US, "حداقل مبلغ برای طرح %s، %.0f دلار است.", Plans.labelOf(selectedTier[0]), minUsd));
+                return;
+            }
+
+            v.setEnabled(false);
+            feedback.setTextColor(MUTED);
+            feedback.setText("در حال ارسال درخواست به تلگرام…");
+            final String reqTier = selectedTier[0];
+            final double reqAmount = requestedUsd;
+            io.submit(() -> {
+                boolean sent = TelegramBridge.sendActivationRequest(this, plans.deviceCode(), reqTier, reqAmount);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !dialog.isShowing()) return;
+                    if (!sent) {
+                        v.setEnabled(true);
+                        feedback.setTextColor(0xffb91c1c);
+                        feedback.setText("ارسال به تلگرام ناموفق بود. اتصال اینترنت/فیلترشکن را بررسی کنید.");
+                        return;
+                    }
+                    feedback.setTextColor(TEAL);
+                    feedback.setText("درخواست به تلگرام ارسال شد. در انتظار تایید…");
+                    scheduleActivationPoll(dialog);
+                });
+            });
+        });
+    }
+
+    private void scheduleActivationPoll(AlertDialog dialog) {
+        uiHandler.postDelayed(() -> {
+            if (isDestroyed() || !dialog.isShowing()) return;
+            pollTelegram();
+            scheduleActivationPoll(dialog);
+        }, 3000);
     }
 
     private void keyDialog() {
@@ -1248,19 +1352,21 @@ public final class MainActivity extends Activity {
         TextView who = label(from, 11.5f, true);
         who.setTextColor(TEAL);
         header.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!user && text != null && !text.trim().isEmpty()) {
+        if (text != null && !text.trim().isEmpty()) {
             header.addView(pillAction("کپی", v -> copyText(text)));
-            if (plans.hasFeature(Plans.FEAT_PDF)) {
-                TextView pdfBtn = pillAction("PDF", v -> exportReplyPdf(text));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-                lp.setMarginStart(dp(4));
-                header.addView(pdfBtn, lp);
-            }
-            if (plans.hasFeature(Plans.FEAT_TG)) {
-                TextView tgBtn = pillAction("تلگرام", v -> shareToTelegram(text, file));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-                lp.setMarginStart(dp(4));
-                header.addView(tgBtn, lp);
+            if (!user) {
+                if (plans.hasFeature(Plans.FEAT_PDF)) {
+                    TextView pdfBtn = pillAction("PDF", v -> exportReplyPdf(text));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                    lp.setMarginStart(dp(4));
+                    header.addView(pdfBtn, lp);
+                }
+                if (plans.hasFeature(Plans.FEAT_TG)) {
+                    TextView tgBtn = pillAction("تلگرام", v -> shareToTelegram(text, file));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                    lp.setMarginStart(dp(4));
+                    header.addView(tgBtn, lp);
+                }
             }
         }
         card.addView(header);
