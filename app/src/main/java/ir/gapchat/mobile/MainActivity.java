@@ -741,13 +741,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout deviceRow = row();
         deviceRow.setBackground(fill(0xfff3f6f4, 9));
-        deviceRow.setPadding(dp(9), dp(6), dp(9), dp(6));
-        deviceRow.addView(label("کد دستگاه: " + plans.deviceCode(), 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
-        deviceRow.addView(button("کپی", false, v -> {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            clipboard.setPrimaryClip(ClipData.newPlainText("EAD", plans.deviceCode()));
-            setStatus("کد دستگاه کپی شد.");
-        }));
+        deviceRow.setPadding(dp(9), dp(8), dp(9), dp(8));
+        deviceRow.addView(label("کد دستگاه: " + plans.deviceCode(), 12f, true), new LinearLayout.LayoutParams(-1, -2));
         panel.addView(deviceRow);
 
         TextView tierTitle = label("انتخاب طرح:", 12.5f, true);
@@ -1662,6 +1657,7 @@ public final class MainActivity extends Activity {
 
     private void setStatus(String message, boolean persistent) {
         uiHandler.removeCallbacks(clearStatusTask);
+        uiHandler.removeCallbacks(tgPollLoop);
         status.setText(message == null ? "" : message);
         boolean visible = message != null && !message.isEmpty();
         status.setVisibility(visible ? View.VISIBLE : View.GONE);
@@ -1684,16 +1680,31 @@ public final class MainActivity extends Activity {
         out.putString("draft", input.getText().toString());
     }
 
+    private final Runnable tgPollLoop = new Runnable() {
+        @Override public void run() {
+            if (isDestroyed()) return;
+            pollTelegram();
+            uiHandler.postDelayed(this, 5000);
+        }
+    };
+
     @Override protected void onResume() {
         super.onResume();
-        pollTelegram();
+        uiHandler.removeCallbacks(tgPollLoop);
+        uiHandler.post(tgPollLoop);
         controls();
+    }
+
+    @Override protected void onPause() {
+        uiHandler.removeCallbacks(tgPollLoop);
+        super.onPause();
     }
 
     @Override protected void onStop() { super.onStop(); stopPlayer(); }
 
     @Override protected void onDestroy() {
         uiHandler.removeCallbacks(clearStatusTask);
+        uiHandler.removeCallbacks(tgPollLoop);
         if (pending != null) pending.cancel(true);
         if (call != null) { GapApi.Call previous = call; call = null; new Thread(previous::cancel, "gapgpt-close").start(); }
         io.shutdownNow();

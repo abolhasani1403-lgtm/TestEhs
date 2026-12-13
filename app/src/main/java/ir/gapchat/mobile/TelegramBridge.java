@@ -70,10 +70,9 @@ final class TelegramBridge {
         String chatId = adminChatId(ctx);
         if (token.isEmpty() || chatId.isEmpty()) return false;
         int cents = Math.max(100, (int) Math.round(requestedUsd * 100.0));
-        double effective = requestedUsd * Plans.chargeFactorFor(tier);
         String text = String.format(Locale.US,
-            "درخواست فعال‌سازی جدید\nدستگاه: %s\nطرح: %s\nمبلغ درخواستی: $%.2f\nشارژ واقعی (ضریب %.2f): $%.2f",
-            deviceCode, Plans.labelOf(tier), requestedUsd, Plans.chargeFactorFor(tier), effective);
+            "درخواست فعال‌سازی جدید\nدستگاه: %s\nطرح: %s\nمبلغ: $%.2f",
+            deviceCode, Plans.labelOf(tier), requestedUsd);
 
         HttpsURLConnection conn = null;
         try {
@@ -200,15 +199,34 @@ final class TelegramBridge {
         long lastId = p.getLong("last_update_id", 0);
         HttpsURLConnection conn = null;
         try {
-            // Do not advance server offset so multiple devices sharing this bot can all read their updates
-            URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?limit=100");
-            conn = (HttpsURLConnection) url.openConnection();
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(10_000);
-            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return;
-            JSONObject json = new JSONObject(readStream(conn.getInputStream()));
-            JSONArray updates = json.optJSONArray("result");
-            if (updates == null) return;
+            long pageOffset = 0;
+            JSONArray allUpdates = new JSONArray();
+            for (int page = 0; page < 5; page++) {
+                String q = "limit=100" + (pageOffset > 0 ? "&offset=" + pageOffset : "");
+                URL url = new URL("https://api.telegram.org/bot" + token + "/getUpdates?" + q);
+                conn = (HttpsURLConnection) url.openConnection();
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(10_000);
+                int rc = conn.getResponseCode();
+                if (rc == 409) {
+                    conn.disconnect();
+                    conn = null;
+                    postJson(token, "deleteWebhook", new JSONObject());
+                    continue;
+                }
+                if (rc < 200 || rc >= 300) return;
+                JSONObject json = new JSONObject(readStream(conn.getInputStream()));
+                conn.disconnect();
+                conn = null;
+                JSONArray batch = json.optJSONArray("result");
+                if (batch == null || batch.length() == 0) break;
+                for (int b = 0; b < batch.length(); b++) allUpdates.put(batch.get(b));
+                if (batch.length() < 100) break;
+                JSONObject lastObj = batch.optJSONObject(batch.length() - 1);
+                if (lastObj == null) break;
+                pageOffset = lastObj.optLong("update_id", 0) + 1;
+            }
+            JSONArray updates = allUpdates;
             long maxSeen = lastId;
             String myDevice = plans.deviceCode();
 
@@ -244,6 +262,7 @@ final class TelegramBridge {
                                         .put("message_id", msgId)
                                         .put("text", String.format(Locale.US, "✅ تایید و فعال شد\nدستگاه: %s\nطرح: %s\nکد: %s", myDevice, Plans.labelOf(tier), code)));
                                 }
+                                sendText(ctx, String.format(Locale.US, "✅ کد فعال‌سازی دستگاه %s (%s) ساخته و اعمال شد:\n%s", myDevice, Plans.labelOf(tier), code));
                             } catch (Exception ignored) { }
                             if (act.ok && handler != null) handler.onActivated(act.message);
                         }
@@ -316,8 +335,7 @@ final class TelegramBridge {
                         try {
                             double usd = Double.parseDouble(tokens[2]);
                             plans.setRemoteCredit(usd);
-                            sendText(ctx, String.format(Locale.US, "اعتبار دستگاه %s روی $%.2f (شارژ واقعی $%.2f) تنظیم شد.",
-                                myDevice, usd, usd * Plans.chargeFactorFor(plans.tier())));
+                            sendText(ctx, String.format(Locale.US, "اعتبار دستگاه %s روی $%.2f تنظیم شد.", myDevice, usd));
                         } catch (NumberFormatException ignored) { }
                     }
                 } else if ("/SETFEATURES".equals(cmd) && tokens.length >= 3) {

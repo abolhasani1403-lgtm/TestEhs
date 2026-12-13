@@ -70,8 +70,7 @@ final class Plans {
         this.salt = loadedSalt;
 
         if (!prefs.contains("credit_total")) {
-            // Default Base tier: $1.00 requested -> $0.80 effective credit
-            prefs.edit().putFloat("credit_total", (float) (1.00 * chargeFactorFor(FREE))).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+            prefs.edit().putFloat("credit_total", 1.00f).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
         }
     }
 
@@ -105,7 +104,7 @@ final class Plans {
         return 1.0;
     }
 
-    double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 0.80f)); }
+    double totalUsd() { return Math.max(0.0, prefs.getFloat("credit_total", 1.00f)); }
     double usedUsd() { return Math.max(0.0, prefs.getFloat("credit_used", 0f)); }
     double remainingUsd() { return Math.max(0.0, totalUsd() - usedUsd()); }
 
@@ -128,8 +127,7 @@ final class Plans {
     boolean hasFeature(int flag) { return (featuresMask() & flag) != 0; }
 
     void setRemoteCredit(double requestedUsd) {
-        double effective = Math.max(0.0, requestedUsd) * chargeFactorFor(tier());
-        prefs.edit().putFloat("credit_total", (float) effective).putFloat("credit_used", 0f).apply();
+        prefs.edit().putFloat("credit_total", (float) Math.max(0.0, requestedUsd)).putFloat("credit_used", 0f).apply();
     }
 
     void setRemoteFeatures(int mask) {
@@ -138,10 +136,11 @@ final class Plans {
 
     double recordUsage(String model, int promptTokens, int completionTokens) {
         String kind = GapApi.kind(model);
-        double cost = AdminConfig.estimateCostUsd(model, promptTokens, completionTokens, kind);
-        float nextUsed = (float) (usedUsd() + cost);
+        double baseCost = AdminConfig.estimateCostUsd(model, promptTokens, completionTokens, kind);
+        double billedCost = baseCost / chargeFactorFor(tier());
+        float nextUsed = (float) (usedUsd() + billedCost);
         prefs.edit().putFloat("credit_used", nextUsed).apply();
-        return cost;
+        return billedCost;
     }
 
     boolean consume() {
@@ -214,9 +213,8 @@ final class Plans {
         if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
         markUsed(code);
         setTier(tier);
-        double defaultRequested = PRO.equals(tier) ? 5.0 : PLUS.equals(tier) ? 2.0 : 1.0;
-        double effective = defaultRequested * chargeFactorFor(tier);
-        prefs.edit().putFloat("credit_total", (float) effective).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
+        double defaultRequested = PRO.equals(tier) ? 4.0 : PLUS.equals(tier) ? 2.0 : 1.0;
+        prefs.edit().putFloat("credit_total", (float) defaultRequested).putFloat("credit_used", 0f).putInt("features", FEAT_ALL).apply();
         return new Activation(true, tier, "طرح " + labelOf(tier) + " فعال شد.");
     }
 
@@ -243,10 +241,9 @@ final class Plans {
         if (usedCodes().contains(code)) return new Activation(false, null, "این کد قبلاً استفاده شده است.");
         markUsed(code);
         double requestedUsd = Math.max(0.10, cents / 100.0);
-        double effectiveUsd = requestedUsd * chargeFactorFor(tier);
         prefs.edit()
             .putString("tier", tier)
-            .putFloat("credit_total", (float) effectiveUsd)
+            .putFloat("credit_total", (float) requestedUsd)
             .putFloat("credit_used", 0f)
             .putInt("features", mask)
             .apply();
