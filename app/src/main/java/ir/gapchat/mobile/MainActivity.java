@@ -132,9 +132,15 @@ public final class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences("interface", MODE_PRIVATE);
         if (!prefs.contains("recall")) prefs.edit().putBoolean("recall", true).apply();
         webSearch = prefs.getBoolean("web_search", false);
-        String savedModel = prefs.getString("model", "");
         List<String> active = plans.allowedModels(models.activeSorted());
-        if (active.isEmpty()) active = models.active();
+        if (active.isEmpty()) {
+            for (String candidate : plans.allowedModels(models.filtered("text", "", "kind"))) {
+                models.add(candidate);
+                if (plans.allowedModels(models.activeSorted()).size() >= 2) break;
+            }
+            active = plans.allowedModels(models.activeSorted());
+        }
+        String savedModel = prefs.getString("model", "");
         if (savedModel.isEmpty() || !active.contains(savedModel) || !plans.canUse(savedModel)) {
             savedModel = active.isEmpty() ? "" : active.get(0);
         }
@@ -164,6 +170,7 @@ public final class MainActivity extends Activity {
             @Override public void onActivated(String message) {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
+                    getSharedPreferences("licence", MODE_PRIVATE).edit().putBoolean("awaiting_activation", false).apply();
                     if (activeActivationDialog != null && activeActivationDialog.isShowing()) {
                         activeActivationDialog.dismiss();
                         activeActivationDialog = null;
@@ -180,6 +187,7 @@ public final class MainActivity extends Activity {
             @Override public void onRejected() {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
+                    getSharedPreferences("licence", MODE_PRIVATE).edit().putBoolean("awaiting_activation", false).apply();
                     if (activeActivationFeedback != null) {
                         activeActivationFeedback.setTextColor(0xffb91c1c);
                         activeActivationFeedback.setText("درخواست فعال‌سازی توسط مدیر رد شد.");
@@ -576,17 +584,11 @@ public final class MainActivity extends Activity {
         head.addView(close);
         panel.addView(head);
 
-        LinearLayout keyRow = row();
-        keyRow.addView(label(vault.hasMain() || !key.isEmpty()
-            ? "کلید API ذخیره شده است."
-            : "هنوز کلیدی ذخیره نشده است.", 11.5f, false), new LinearLayout.LayoutParams(0, -2, 1));
-        keyRow.addView(button("کلید", false, v -> keyDialog()));
-        panel.addView(keyRow);
-
         LinearLayout activeHead = row();
         activeHead.setBackground(fill(0xfff3f6f4, 9));
         activeHead.setPadding(dp(10), dp(6), dp(10), dp(6));
-        TextView activeTitle = label("مدل‌های فعال (" + models.count() + ")", 12f, true);
+        List<String> allowedActive = plans.allowedModels(models.activeSorted());
+        TextView activeTitle = label("مدل‌های فعال (" + allowedActive.size() + ")", 12f, true);
         activeHead.addView(activeTitle, new LinearLayout.LayoutParams(0, -2, 1));
         TextView chevron = label(activeModelsOpen ? "\u25be" : "\u25b8", 13, true);
         chevron.setGravity(Gravity.CENTER);
@@ -594,7 +596,7 @@ public final class MainActivity extends Activity {
         panel.addView(activeHead);
 
         LinearLayout activeList = column();
-        for (String name : plans.allowedModels(models.activeSorted())) {
+        for (String name : allowedActive) {
             LinearLayout line = row();
             line.setBackground(outlined(WHITE, 9, LINE));
             line.setPadding(dp(9), dp(6), dp(9), dp(6));
@@ -644,13 +646,8 @@ public final class MainActivity extends Activity {
         addRow.addView(button("افزودن مدل", false, v -> addCatalogModel()));
         panel.addView(addRow);
 
-        LinearLayout footer = row();
-        footer.setGravity(Gravity.CENTER);
-        footer.addView(button("بستن", false, v -> { if (modelsDialog != null) modelsDialog.dismiss(); }));
-        panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-
         modelsDialog = new AlertDialog.Builder(this).setView(panel).create();
-        modelsDialog.setCanceledOnTouchOutside(false);
+        modelsDialog.setCanceledOnTouchOutside(true);
         modelsDialog.show();
     }
 
@@ -813,19 +810,6 @@ public final class MainActivity extends Activity {
             }
         });
 
-        TextView manualLabel = label("یا کد فعال‌سازی دستی (اختیاری):", 11.5f, false);
-        manualLabel.setTextColor(MUTED);
-        manualLabel.setPadding(0, dp(10), 0, dp(2));
-        panel.addView(manualLabel);
-
-        EditText codeField = new EditText(this);
-        codeField.setTypeface(regular);
-        codeField.setHint("EAD2-...");
-        codeField.setTextDirection(View.TEXT_DIRECTION_LTR);
-        codeField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        codeField.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64)});
-        panel.addView(codeField);
-
         TextView feedback = label("", 12, false);
         feedback.setTextColor(MUTED);
         feedback.setPadding(0, dp(6), 0, 0);
@@ -845,22 +829,6 @@ public final class MainActivity extends Activity {
         dialog.show();
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String manual = codeField.getText().toString().trim();
-            if (!manual.isEmpty()) {
-                Plans.Activation result = plans.activate(manual);
-                feedback.setTextColor(result.ok ? TEAL : 0xffb91c1c);
-                feedback.setText(result.message);
-                if (!result.ok) return;
-                dialog.dismiss();
-                List<String> allowed = plans.allowedModels(models.activeSorted());
-                if (!allowed.contains(model)) selectModel(allowed.isEmpty() ? "" : allowed.get(0));
-                updateWebSearchButton();
-                controls();
-                refreshChatList();
-                setStatus(result.message);
-                return;
-            }
-
             double requestedUsd;
             try {
                 requestedUsd = Double.parseDouble(amountField.getText().toString().trim());
@@ -878,7 +846,7 @@ public final class MainActivity extends Activity {
 
             v.setEnabled(false);
             feedback.setTextColor(MUTED);
-            feedback.setText("در حال ارسال درخواست به تلگرام…");
+            feedback.setText("در حال ارسال درخواست…");
             final String reqTier = selectedTier[0];
             final double reqAmount = requestedUsd;
             io.submit(() -> {
@@ -888,11 +856,12 @@ public final class MainActivity extends Activity {
                     if (!sent) {
                         v.setEnabled(true);
                         feedback.setTextColor(0xffb91c1c);
-                        feedback.setText("ارسال به تلگرام ناموفق بود. اتصال اینترنت/فیلترشکن را بررسی کنید.");
+                        feedback.setText("ارسال درخواست ناموفق بود. اتصال اینترنت را بررسی کنید.");
                         return;
                     }
                     feedback.setTextColor(TEAL);
-                    feedback.setText("درخواست به تلگرام ارسال شد. در انتظار تایید…");
+                    getSharedPreferences("licence", MODE_PRIVATE).edit().putBoolean("awaiting_activation", true).apply();
+                    feedback.setText("درخواست ارسال شد. در انتظار تایید…");
                     scheduleActivationPoll(dialog);
                 });
             });
@@ -1684,7 +1653,8 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             if (isDestroyed()) return;
             pollTelegram();
-            uiHandler.postDelayed(this, 5000);
+            boolean awaiting = getSharedPreferences("licence", MODE_PRIVATE).getBoolean("awaiting_activation", false);
+            uiHandler.postDelayed(this, awaiting ? 2500 : 5000);
         }
     };
 
@@ -1696,7 +1666,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        uiHandler.removeCallbacks(tgPollLoop);
+        boolean awaiting = getSharedPreferences("licence", MODE_PRIVATE).getBoolean("awaiting_activation", false);
+        if (!awaiting) {
+            uiHandler.removeCallbacks(tgPollLoop);
+        }
         super.onPause();
     }
 
