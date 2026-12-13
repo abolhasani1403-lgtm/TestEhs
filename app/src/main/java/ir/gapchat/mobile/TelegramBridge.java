@@ -190,7 +190,6 @@ final class TelegramBridge {
         } finally {
             if (conn != null) conn.disconnect();
         }
-        }
     }
 
     static void pollCommands(Context ctx, Plans plans, CommandHandler handler) {
@@ -349,6 +348,7 @@ final class TelegramBridge {
         } catch (Exception ignored) {
         } finally {
             if (conn != null) conn.disconnect();
+        }
         }
     }
 
