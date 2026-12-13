@@ -73,7 +73,7 @@ final class PdfExporter {
 
     private static void collectItems(View v, float density, List<PdfItem> out) {
         if (v == null || v.getVisibility() != View.VISIBLE) return;
-        if (v instanceof MathView) {
+        if (v instanceof android.webkit.WebView) {
             Bitmap bmp = snapshotView(v);
             if (bmp != null) out.add(new PdfItem(bmp, 0.72f, 0.75f / Math.max(1f, density)));
             return;
@@ -110,7 +110,7 @@ final class PdfExporter {
     private static boolean containsVisual(ViewGroup g) {
         for (int i = 0; i < g.getChildCount(); i++) {
             View c = g.getChildAt(i);
-            if (c instanceof MathView || c instanceof ChartView || c instanceof TableLayout || c instanceof ImageView) return true;
+            if (c instanceof android.webkit.WebView || c instanceof ChartView || c instanceof TableLayout || c instanceof ImageView) return true;
             if (c instanceof ViewGroup && containsVisual((ViewGroup) c)) return true;
         }
         return false;
